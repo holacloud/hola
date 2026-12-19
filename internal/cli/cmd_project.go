@@ -1,0 +1,420 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/holacloud/hola/internal/credentials"
+	"github.com/holacloud/hola/internal/deploy"
+	"github.com/holacloud/hola/internal/manifest"
+	"github.com/holacloud/hola/internal/plan"
+	"github.com/holacloud/hola/internal/platform"
+	"github.com/holacloud/hola/internal/pull"
+)
+
+const initTemplate = `# hola.yaml: the %[1]s project as code (https://hola.cloud)
+# Reference: hola validate, hola plan, hola deploy (README of the hola CLI).
+project: %[1]s
+
+environments:
+  %[2]s:
+    project_id: %[3]s%[4]s
+
+# static: { dir: public/, path: /, spa: false, bucket: site }
+
+# lambdas:
+#   - { name: hello, method: GET, path: /api/hello, file: api/hello.js }
+
+# databases:
+#   main:
+#     collections:
+#       items: { indexes: [ { name: by-id, field: id, type: map } ] }
+`
+
+func (a *App) cmdInit(ctx context.Context, args []string) error {
+	var c common
+	fs := a.flags("init", &c)
+	project := fs.String("project", "", "logical name of the project (default: directory name)")
+	projectID := fs.String("project-id", "", "project id of the environment (default: the project of the API key, if any)")
+	domain := fs.String("domain", "", "platform domain of the environment (default hola.cloud)")
+	force := fs.Bool("force", false, "overwrite an existing manifest")
+	if err := a.parse(fs, &c, args); err != nil {
+		return err
+	}
+	path := c.manifest
+	if _, err := os.Stat(path); err == nil && !*force {
+		return platform.Errorf("file_exists", "use --force to overwrite it", "%s already exists", path)
+	}
+	env := c.env
+	if env == "" {
+		env = "prod"
+	}
+	if *project == "" {
+		abs, _ := filepath.Abs(filepath.Dir(path))
+		*project = strings.ToLower(filepath.Base(abs))
+	}
+	note := ""
+	if *projectID == "" {
+		ep := platform.ResolveEndpoint(*domain)
+		if creds, _, err := credentials.Resolve(ep.Domain, ""); err == nil {
+			if me, err := deploy.NewClient(ep, creds).Me(ctx); err == nil && me.ProjectID != "" {
+				*projectID = me.ProjectID
+				note = "   # project of the API key"
+			}
+		}
+	}
+	if *projectID == "" {
+		*projectID = `""`
+		note = "   # TODO: id of a hola.cloud project (console > project)"
+	}
+	if *domain != "" {
+		note += "\n    domain: " + *domain
+	}
+	content := fmt.Sprintf(initTemplate, *project, env, *projectID, note)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return err
+	}
+	if a.json {
+		a.emitJSON(map[string]any{"path": path, "project": *project, "env": env, "project_id": strings.Trim(*projectID, `"`)})
+		return nil
+	}
+	a.printf("wrote %s (environment %s)\n", path, env)
+	return nil
+}
+
+func (a *App) cmdValidate(ctx context.Context, args []string) error {
+	var c common
+	fs := a.flags("validate", &c)
+	if err := a.parse(fs, &c, args); err != nil {
+		return err
+	}
+	m, err := manifest.Load(c.manifest)
+	if errors.Is(err, os.ErrNotExist) {
+		return platform.Errorf("manifest_not_found", "run `hola init` or pass -m <file>", "%s not found", c.manifest)
+	}
+	var errs []string
+	warnings := []string{}
+	if err != nil {
+		errs = []string{err.Error()}
+	} else {
+		errs = m.Validate()
+		warnings = append(warnings, m.Warnings...)
+	}
+	if errs == nil {
+		errs = []string{}
+	}
+	if a.json {
+		a.emitJSON(map[string]any{"valid": len(errs) == 0, "errors": errs, "warnings": warnings})
+	} else {
+		for _, w := range warnings {
+			a.warnf("%s", w)
+		}
+		for _, e := range errs {
+			fmt.Fprintf(a.Stderr, "error: %s\n", e)
+		}
+		if len(errs) == 0 {
+			a.printf("%s is valid\n", c.manifest)
+		}
+	}
+	if len(errs) > 0 {
+		return exitError{ExitUsage}
+	}
+	return nil
+}
+
+// target loads the manifest, resolves the environment and checks the key.
+func (a *App) target(ctx context.Context, c *common) (*deploy.Target, error) {
+	m, err := a.loadManifest(c.manifest)
+	if err != nil {
+		return nil, err
+	}
+	t, err := deploy.Resolve(m, c.env)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.CheckIdentity(ctx); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+type planFlags struct {
+	prune       *bool
+	skipRouters *bool
+	verbose     *bool
+}
+
+func addPlanFlags(fs interface {
+	Bool(string, bool, string) *bool
+}) planFlags {
+	return planFlags{
+		prune:       fs.Bool("prune", false, "delete resources of the project that are not in the manifest"),
+		skipRouters: fs.Bool("skip-routers", false, "do not read or change the routers of the project"),
+		verbose:     fs.Bool("verbose", false, "list unchanged resources too"),
+	}
+}
+
+func (a *App) cmdPlan(ctx context.Context, args []string) error {
+	var c common
+	fs := a.flags("plan", &c)
+	pf := addPlanFlags(fs)
+	exitOnChanges := fs.Bool("exit-code", false, fmt.Sprintf("exit with %d when there are changes", ExitPlanChanges))
+	if err := a.parse(fs, &c, args); err != nil {
+		return err
+	}
+	t, err := a.target(ctx, &c)
+	if err != nil {
+		return err
+	}
+	p, err := t.Plan(ctx, deploy.PlanOptions{Prune: *pf.prune, SkipRouters: *pf.skipRouters})
+	if err != nil {
+		return err
+	}
+	if a.json {
+		a.emitJSON(p)
+	} else {
+		a.printPlan(p, *pf.verbose)
+	}
+	if *exitOnChanges && p.HasChanges() {
+		return exitError{ExitPlanChanges}
+	}
+	return nil
+}
+
+var symbols = map[string]string{plan.Create: "+", plan.Update: "~", plan.Delete: "-", plan.Noop: "=", plan.Orphan: "?", plan.Skip: "!"}
+
+func (a *App) printChange(ch *plan.Change) {
+	line := fmt.Sprintf("  %s %-10s %s", symbols[ch.Action], ch.Resource, ch.Name)
+	if ch.Detail != "" {
+		line += "  (" + ch.Detail + ")"
+	}
+	if ch.Action == plan.Orphan {
+		line += "  not in the manifest: --prune deletes it"
+	}
+	a.printf("%s\n", line)
+}
+
+func (a *App) printPlan(p *plan.Plan, verbose bool) {
+	a.printf("Plan for %s: %s on %s\n", p.Env, p.ProjectID, p.Endpoint.Domain)
+	hidden := 0
+	for _, ch := range p.Changes {
+		if ch.Action == plan.Noop && !verbose {
+			hidden++
+			continue
+		}
+		a.printChange(ch)
+	}
+	if hidden > 0 {
+		a.printf("  = %d unchanged (--verbose lists them)\n", hidden)
+	}
+	s := p.Summary
+	a.printf("%d to create, %d to update, %d to delete, %d unchanged, %d orphans\n", s[plan.Create], s[plan.Update], s[plan.Delete], s[plan.Noop], s[plan.Orphan])
+	for _, w := range p.Warnings {
+		a.warnf("%s", w)
+	}
+}
+
+func (a *App) cmdDeploy(ctx context.Context, args []string) error {
+	var c common
+	fs := a.flags("deploy", &c)
+	pf := addPlanFlags(fs)
+	yes := fs.Bool("yes", false, "do not ask for confirmation (required to delete without a terminal)")
+	fs.BoolVar(yes, "y", false, "same as --yes")
+	if err := a.parse(fs, &c, args); err != nil {
+		return err
+	}
+	t, err := a.target(ctx, &c)
+	if err != nil {
+		return err
+	}
+	p, err := t.Plan(ctx, deploy.PlanOptions{Prune: *pf.prune, SkipRouters: *pf.skipRouters})
+	if err != nil {
+		return err
+	}
+	if !a.json {
+		a.printPlan(p, *pf.verbose)
+	}
+	if !p.HasChanges() {
+		if a.json {
+			a.emitJSON(deployOutput(p, nil, true))
+		} else {
+			a.printf("No changes: %s is up to date.\n", p.Env)
+		}
+		return nil
+	}
+	if !*yes {
+		if a.TTY && !a.json {
+			if !a.confirm(fmt.Sprintf("Apply these changes to %s (%s)?", p.Env, p.ProjectID)) {
+				return platform.Errorf("canceled", "", "deploy canceled")
+			}
+		} else if p.HasDeletes() {
+			return platform.Errorf("confirmation_required", "add --yes to delete without a terminal", "the plan deletes %d resources", p.Summary[plan.Delete])
+		}
+	}
+	var applied []*plan.Change
+	err = p.Apply(ctx, func(ch *plan.Change, err error) {
+		if err == nil {
+			applied = append(applied, ch)
+			if !a.json {
+				a.printf("  %s %s %s: done\n", symbols[ch.Action], ch.Resource, ch.Name)
+			}
+		}
+	})
+	if err != nil {
+		if a.json {
+			out := deployOutput(p, applied, false)
+			out["error"] = platform.AsError(err)
+			a.emitJSON(out)
+			return exitError{exitCode(platform.AsError(err))}
+		}
+		return err
+	}
+	if a.json {
+		a.emitJSON(deployOutput(p, applied, true))
+		return nil
+	}
+	a.printf("Deployed %s: %d changes applied.\n", p.Env, len(applied))
+	if len(p.Hosts) > 0 {
+		a.printf("Hosts: %s (custom domains: add and verify them in the console)\n", strings.Join(p.Hosts, ", "))
+	}
+	return nil
+}
+
+func deployOutput(p *plan.Plan, applied []*plan.Change, ok bool) map[string]any {
+	if applied == nil {
+		applied = []*plan.Change{}
+	}
+	return map[string]any{
+		"ok":         ok,
+		"env":        p.Env,
+		"project_id": p.ProjectID,
+		"endpoint":   p.Endpoint,
+		"applied":    applied,
+		"plan":       p,
+		"hosts":      p.Hosts,
+		"warnings":   p.Warnings,
+	}
+}
+
+func (a *App) cmdOpen(ctx context.Context, args []string) error {
+	var c common
+	fs := a.flags("open", &c)
+	if err := a.parse(fs, &c, args); err != nil {
+		return err
+	}
+	t, err := a.target(ctx, &c)
+	if err != nil {
+		return err
+	}
+	project, err := t.Client.GetProject(ctx, t.ProjectID)
+	if err != nil {
+		e := platform.AsError(err)
+		if e.Hint == "" || e.Status == 401 || e.Status == 403 {
+			e.Hint = "the projects API must accept the project API key (Glue with F4 routes)"
+		}
+		return e
+	}
+	hosts := plan.VerifiedHosts(project.Routers)
+	if len(hosts) == 0 {
+		return platform.Errorf("no_hosts", "add a host to the project in the console", "project %s has no verified hosts", t.ProjectID)
+	}
+	url := t.Endpoint.URL(hosts[0]) + "/"
+	if a.json {
+		a.emitJSON(map[string]any{"url": url, "hosts": hosts, "env": t.Env, "project_id": t.ProjectID})
+		return nil
+	}
+	a.printf("%s\n", url)
+	return nil
+}
+
+func (a *App) cmdPull(ctx context.Context, args []string) error {
+	var c common
+	fs := a.flags("pull", &c)
+	dir := fs.String("dir", ".", "directory of hola.yaml and the exported files")
+	force := fs.Bool("force", false, "overwrite local files and manifest entries that differ from the project")
+	skipRouters := fs.Bool("skip-routers", false, "do not read the routers (no static config)")
+	if err := a.parse(fs, &c, args); err != nil {
+		return err
+	}
+	mpath := filepath.Join(*dir, manifest.DefaultFile)
+	if c.manifest != manifest.DefaultFile {
+		return platform.Errorf("usage", "pull writes <dir>/hola.yaml: use --dir", "-m is not supported by pull")
+	}
+	var existing *manifest.Manifest
+	in := pull.Input{Dir: *dir, Force: *force, SkipRouters: *skipRouters}
+	var client *platform.Client
+	if m, err := manifest.Load(mpath); err == nil {
+		existing = m
+		name, env, err := m.ResolveEnv(c.env)
+		if err != nil {
+			return platform.Errorf("unknown_env", "", "%v", err)
+		}
+		in.Env, in.ProjectID = name, env.ProjectID
+		ep := platform.ResolveEndpoint(env.Domain)
+		in.Domain = env.Domain
+		creds, _, err := credentials.Resolve(ep.Domain, env.ProjectID)
+		if err != nil {
+			return err
+		}
+		client = deploy.NewClient(ep, creds)
+	} else if errors.Is(err, os.ErrNotExist) {
+		in.Env = c.env
+		if in.Env == "" {
+			in.Env = os.Getenv("HOLA_ENV")
+		}
+		if in.Env == "" {
+			in.Env = "prod"
+		}
+		ep := platform.ResolveEndpoint("")
+		in.Domain = ep.Domain
+		if os.Getenv("HOLA_DOMAIN") != "" {
+			in.Domain = "" // local override, not part of the project
+		}
+		creds, _, err := credentials.Resolve(ep.Domain, "")
+		if err != nil {
+			return err
+		}
+		client = deploy.NewClient(ep, creds)
+	} else {
+		return platform.Errorf("invalid_manifest", "fix it or pull into another --dir", "%v", err)
+	}
+	t := &deploy.Target{Env: in.Env, ProjectID: in.ProjectID, Client: client}
+	if err := t.CheckIdentity(ctx); err != nil {
+		return err
+	}
+	in.ProjectID = t.ProjectID
+	in.Existing = existing
+	res, err := pull.Pull(ctx, client, in)
+	if err != nil {
+		return err
+	}
+	if a.json {
+		a.emitJSON(res)
+	} else {
+		for _, f := range append(res.Files, res.Manifest) {
+			if f.Action == "noop" {
+				continue
+			}
+			line := fmt.Sprintf("  %-8s %s", f.Action, f.Path)
+			if f.Detail != "" {
+				line += "  (" + f.Detail + ")"
+			}
+			a.printf("%s\n", line)
+		}
+		for _, w := range res.Warnings {
+			a.warnf("%s", w)
+		}
+		a.printf("Pulled %s (%s) into %s.\n", res.Env, res.ProjectID, *dir)
+	}
+	if res.Conflicts > 0 {
+		if !a.json {
+			fmt.Fprintf(a.Stderr, "error: %d conflicts: local files were kept (use --force to overwrite)\n", res.Conflicts)
+		}
+		return exitError{ExitError}
+	}
+	return nil
+}
