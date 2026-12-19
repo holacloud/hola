@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/holacloud/hola/internal/credentials"
 	"github.com/holacloud/hola/internal/deploy"
+	"github.com/holacloud/hola/internal/devcloud"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/plan"
 	"github.com/holacloud/hola/internal/platform"
@@ -137,7 +139,7 @@ func (a *App) cmdValidate(ctx context.Context, args []string) error {
 
 // target loads the manifest, resolves the environment and checks the key.
 func (a *App) target(ctx context.Context, c *common) (*deploy.Target, error) {
-	m, err := a.loadManifest(c.manifest)
+	m, err := a.loadManifestFor(c.manifest, c.env)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +356,12 @@ func (a *App) cmdOpen(ctx context.Context, args []string) error {
 		return e
 	}
 	hosts := plan.VerifiedHosts(project.Routers)
+	if devcloud.IsLoopbackHost(t.Endpoint.Domain) {
+		// the local cloud: only *.localhost hosts resolve here
+		sort.SliceStable(hosts, func(i, j int) bool {
+			return devcloud.IsLoopbackHost(hosts[i]) && !devcloud.IsLoopbackHost(hosts[j])
+		})
+	}
 	if len(hosts) == 0 {
 		return platform.Errorf("no_hosts", "add a host to the project in the console", "project %s has no verified hosts", t.ProjectID)
 	}

@@ -17,6 +17,7 @@ hola plan                 # qué cambiaría
 hola deploy               # aplica hola.yaml
 hola open                 # URL del proyecto
 hola logs -f              # logs del proyecto en directo
+hola dev                  # hola.cloud en local, redespliega al guardar
 ```
 
 ## Instalación
@@ -243,7 +244,8 @@ marcador: escríbelo `$${config.x}` si es JavaScript). Un nombre desconocido
 ### Entorno por defecto
 
 `--env <nombre>`, si no `HOLA_ENV`, y si el manifiesto solo tiene un entorno,
-ese.
+ese. El entorno `dev`, si el manifiesto no lo declara, es la nube local de
+[`hola dev`](#nube-local-hola-dev).
 
 ## Comandos
 
@@ -263,6 +265,8 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) y nombres de secretos a `hola.yaml`. |
 | `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos de los contenedores. Nunca imprime valores. |
 | `hola open` | Imprime la URL del proyecto (primer host verificado). |
+| `hola dev [--port-base 18000] [--platform-bin dir] [--once] [--prune] [--no-watch]` | Nube local: arranca la plataforma, despliega `hola.yaml` en el entorno `dev` y redespliega al guardar (ver [Nube local](#nube-local-hola-dev)). |
+| `hola dev install [--src dir] [--bin dir]` | Compila los binarios de la plataforma desde `$HOLA_SRC`. |
 | `hola mcp` | Servidor MCP por stdio para agentes de IA (ver [Servidor MCP](#servidor-mcp)). |
 | `hola docs` | Imprime la guía para agentes de IA ([`AGENTS.md`](AGENTS.md)). |
 | `hola version` | Versión. |
@@ -330,6 +334,110 @@ las rutas F4), `plan`/`deploy` fallan con `routers_unavailable`; con
 - Sin `hola.yaml`, el entorno se llama `--env`/`HOLA_ENV` o `prod`, y el
   proyecto es el de la API key.
 
+## Nube local: `hola dev`
+
+`hola dev` levanta un hola.cloud en local para el proyecto del directorio,
+con un solo comando:
+
+```sh
+cd examples/secuenciador
+hola dev
+#   App:  http://secuenciador.localhost:18000/
+#   Logs: hola logs --env dev -f
+```
+
+1. Arranca la plataforma en `127.0.0.1`: Glue, inceptiondb-saas,
+   instantlogs-saas, lambdas y files (los contenedores de `run` todavía no).
+2. La primera vez siembra un usuario de desarrollo (el login de desarrollo de
+   Glue), el proyecto, una API key del proyecto y el host verificado
+   `<proyecto>.localhost`.
+3. Despliega `hola.yaml` en el entorno **`dev`** con el mismo código que
+   `hola deploy`. No hace falta declarar `dev` en el manifiesto, ni un
+   `project_id`: vale el `hola.yaml` recién salido de `hola init`.
+4. Vigila el manifiesto, el directorio estático y los ficheros de las
+   lambdas, y redespliega en cuanto dejan de cambiar (300 ms). Imprime qué
+   cambió y qué se aplicó. Un manifiesto roto es un error que se muestra,
+   pero `hola dev` sigue en marcha: arréglalo y guarda.
+5. Ctrl+C para todos los servicios (cada uno en su grupo de procesos; en
+   Linux mueren también si `hola dev` muere de golpe). Si un servicio se cae,
+   `hola dev` lo informa con las últimas líneas de su log y para todo
+   (código 1).
+
+`*.localhost` resuelve a `127.0.0.1` en los navegadores y en Linux; la CLI
+siempre conecta con la nube local por el loopback.
+
+**Entorno `dev` en los demás comandos.** Mientras `hola dev` está en marcha,
+`--env dev` (o `HOLA_ENV=dev`) apunta a esa nube local desde `plan`,
+`deploy`, `logs`, `open` y las herramientas MCP (`env: "dev"`):
+
+```sh
+hola logs --env dev -f
+hola plan --env dev
+hola open --env dev        # http://<proyecto>.localhost:18000/
+hola dev --once            # despliega en la nube local que ya está en marcha y sale
+```
+
+Sin `hola dev` en marcha, `--env dev` falla con `dev_not_running` (código 5).
+Si el manifiesto declara un entorno `dev`, ese gana y la nube local no se usa.
+
+**Datos.** Todo vive en `.hola/dev/` dentro del proyecto, que lleva su propio
+`.gitignore` (no se sube a git):
+
+| Fichero | Qué es |
+|---|---|
+| `state.json` | dónde está la nube en marcha (pid, puertos, proyecto, URL); se borra al parar |
+| `secrets.json` (0600) | clave de identidad de Glue, credenciales de las bases de datos de los servicios, API key del proyecto `dev` |
+| `data/` | datos de inceptiondb, files e instantlogs: se conservan entre arranques |
+| `logs/<servicio>.log` | salida de cada servicio |
+
+`rm -rf .hola/dev` empieza de cero.
+
+**Puertos.** Desde `--port-base` (por defecto 18000) usa 10 puertos: Glue en
+la base, inceptiondb +1, files +2, lambdas +3/+4, instantlogs +5. El rango
+19000-19999 se rechaza (es la plataforma e2e compartida). Si un puerto está
+ocupado falla con `port_in_use`: para la otra nube o usa otra base
+(`--port-base 18100`). Dos proyectos a la vez necesitan bases distintas.
+
+**Seguridad.** Glue escucha solo en `127.0.0.1` con `-devmode` y
+`GLUE_ENV=local`: el login de desarrollo solo existe en esa máquina y en
+hosts `*.localhost`. Los servicios reciben un entorno mínimo (sin las
+variables `HOLA_*` del usuario). Las lambdas pueden llamar a `*.localhost`
+(`ALLOW_LOCAL_FETCH`), solo en local.
+
+### Binarios de la plataforma
+
+`hola dev` busca `glue2`, `inceptiondb-saas`, `instantlogs-saas`, `lambdas` y
+`files` en `--platform-bin`, si no en `$HOLA_DEV_BIN`, si no en
+`~/.local/share/hola/bin` (`$XDG_DATA_HOME/hola/bin`) y por último en el
+`PATH`. Para compilarlos desde una copia de los repositorios de la plataforma
+(un directorio con `glue2/`, `inceptiondb-saas/`, `instantlogs-saas/`,
+`lambdas/` y `files/`, cada uno en la rama que quieras probar):
+
+```sh
+HOLA_SRC=~/workspace/holacloudsystem hola dev install     # -> ~/.local/share/hola/bin
+hola dev install --src <dir> --bin <dir>                  # otro destino
+```
+
+Hace `go build` (con `CGO_ENABLED=0`) en cada repositorio; no los modifica.
+
+### `hola dev --json` (agentes de IA)
+
+Un objeto JSON por línea con `event` y `ts`:
+
+| `event` | Campos |
+|---|---|
+| `starting`, `progress` | `project`, `dir`, `ports` / `step` |
+| `started` | `env`, `project_id`, `endpoint`, `ports`, `pid`, `logs_dir` |
+| `deployed` | `applied` (cambios aplicados), `summary`, `warnings`, `trigger` (ficheros que lo dispararon; `null` en el primero), `duration_ms`, `url` |
+| `url` | `url`, `host`, `project_id`, `env`, `logs` |
+| `watching`, `changed` | `paths` |
+| `error` | `phase` (`manifest`, `start`, `deploy`, `service`) y `error` (`{code, message, hint}`) |
+| `stopping`, `stopped` | |
+
+Un agente puede lanzar `hola dev --json` en segundo plano, esperar al evento
+`url`, probar la app con esa URL, editar ficheros y esperar al siguiente
+`deployed` (o `error`), y leer los logs con `hola logs --env dev --json`.
+
 ## Variables de entorno
 
 | Variable | Uso |
@@ -341,6 +449,8 @@ las rutas F4), `plan`/`deploy` fallan con `routers_unavailable`; con
 | `HOLA_PLATFORM_PORT` | Puerto de Glue (por defecto, ninguno). |
 | `HOLA_CONFIG_DIR` | Directorio de configuración (por defecto `$XDG_CONFIG_HOME/hola` o `~/.config/hola`). |
 | `HOLA_DOCKER` | Binario de Docker para `build`/`image` (por defecto `docker`). |
+| `HOLA_DEV_BIN` | Directorio de los binarios de la plataforma para `hola dev` (y destino de `hola dev install`). |
+| `HOLA_SRC` | Copia de los repositorios de la plataforma para `hola dev install`. |
 
 Los servicios se llaman a través de Glue en `<servicio>.<dominio>`:
 `projects`, `lambda`, `inceptiondb`, `files`, `instantlogs` y `run`, con las
@@ -472,6 +582,8 @@ Seguridad:
 go vet ./...
 go test ./...
 $(go env GOROOT)/bin/gofmt -l .
+# nube local con los binarios de verdad (puertos 18200-18209)
+HOLA_DEV_IT=1 HOLA_DEV_BIN=<dir> go test -run TestDevIntegration ./internal/cli/
 ```
 
 Paquetes: `cmd/hola` (main), `hola` (raíz: `AGENTS.md` embebido),
@@ -480,5 +592,6 @@ Paquetes: `cmd/hola` (main), `hola` (raíz: `AGENTS.md` embebido),
 `internal/manifest` (hola.yaml, validación, plantillas), `internal/platform`
 (clientes de los servicios y errores), `internal/plan` (estado, diff y
 routers), `internal/deploy` (entorno, credenciales y comprobación de
-identidad), `internal/pull`, `internal/credentials` e
-`internal/fakeplatform` (plataforma en memoria para los tests).
+identidad), `internal/pull`, `internal/credentials`, `internal/devcloud` (la nube local
+de `hola dev`: puertos, arranque y parada de servicios, siembra, vigilancia de
+ficheros) e `internal/fakeplatform` (plataforma en memoria para los tests).
