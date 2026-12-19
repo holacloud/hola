@@ -155,17 +155,16 @@ func stopAll(procs []*proc) {
 			defer wg.Done()
 			select {
 			case <-p.done:
-				return
 			default:
+				_ = interrupt(p.cmd.Process)
+				select {
+				case <-p.done:
+				case <-time.After(stopTimeout):
+					_ = kill(p.cmd.Process)
+					<-p.done
+				}
 			}
-			_ = interrupt(p.cmd.Process)
-			select {
-			case <-p.done:
-			case <-time.After(stopTimeout):
-				_ = kill(p.cmd.Process)
-				<-p.done
-			}
-			// children of the service (none expected) go with its group
+			// what the service started (none expected) goes with its group
 			_ = kill(p.cmd.Process)
 		}()
 	}

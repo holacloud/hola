@@ -26,6 +26,17 @@ var (
 	devDebounce     = 300 * time.Millisecond
 )
 
+// devCloud is the local cloud as hola dev uses it (devcloud.Cloud; the
+// tests use a fake).
+type devCloud interface {
+	Start(ctx context.Context) (*devcloud.State, error)
+	Stop()
+	Exited() <-chan devcloud.Exit
+	APIKey() platform.Credentials
+}
+
+var newDevCloud = func(o devcloud.Options) (devCloud, error) { return devcloud.New(o) }
+
 // devEvents prints the events of hola dev: text lines, or with --json one
 // JSON object per line ({"event": ..., "ts": ...}).
 type devEvents struct {
@@ -120,14 +131,18 @@ func (a *App) cmdDev(ctx context.Context, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
 	defer stop()
 
-	cloud, err := devcloud.New(devcloud.Options{
+	ports, err := devcloud.NewPorts(*portBase)
+	if err != nil {
+		return ev.fail("start", err)
+	}
+	cloud, err := newDevCloud(devcloud.Options{
 		ProjectDir: m.Dir, Project: m.Project, PortBase: *portBase, BinDir: *binDir,
 		Progress: func(step string) { ev.emit("progress", map[string]any{"step": step}, "  "+step) },
 	})
 	if err != nil {
 		return ev.fail("start", err)
 	}
-	ev.emit("starting", map[string]any{"project": m.Project, "dir": layout.Root, "ports": cloud.Ports},
+	ev.emit("starting", map[string]any{"project": m.Project, "dir": layout.Root, "ports": ports},
 		fmt.Sprintf("hola dev: local hola.cloud for %s (data in %s, git-ignored)", m.Project, relPath(layout.Root)))
 	st, err := cloud.Start(ctx)
 	if err != nil {
@@ -145,14 +160,14 @@ func (a *App) cmdDev(ctx context.Context, args []string) error {
 	ev.emit("started", map[string]any{"env": devcloud.Env, "project_id": st.ProjectID, "endpoint": st.Endpoint(), "ports": st.Ports, "pid": st.PID, "logs_dir": layout.LogsDir()},
 		fmt.Sprintf("Local cloud ready: env dev, project %s, Glue on :%d", st.ProjectID, st.Ports.Glue))
 
-	d := &devDeployer{a: a, ev: ev, path: c.manifest, st: st, key: *cloud.Secrets.APIKey, prune: *prune}
+	d := &devDeployer{a: a, ev: ev, path: c.manifest, st: st, key: cloud.APIKey(), prune: *prune}
 	_ = d.deploy(ctx, nil) // errors are events: fix the files and save
 	ev.emit("url", map[string]any{"url": st.URL, "host": st.Host, "project_id": st.ProjectID, "env": devcloud.Env, "logs": "hola logs --env dev -f"},
 		fmt.Sprintf("\n  App:  %s\n  Logs: hola logs --env dev -f   (service logs: %s)\n", st.URL, relPath(layout.LogsDir())))
 
-	changes := make(chan []string)
+	var changes <-chan devcloud.Batch
 	if !*noWatch {
-		go devcloud.Watch(ctx, d.watchList, devPollInterval, devDebounce, changes)
+		changes = devcloud.Watch(ctx, d.watchList, devPollInterval, devDebounce)
 		ev.emit("watching", map[string]any{"paths": d.relList()}, "Watching "+strings.Join(d.relList(), ", ")+" (Ctrl+C stops)")
 	} else {
 		ev.emit("watching", map[string]any{"paths": []string{}}, "Not watching files (Ctrl+C stops)")
@@ -164,13 +179,14 @@ func (a *App) cmdDev(ctx context.Context, args []string) error {
 		case ex := <-cloud.Exited():
 			text := ex.LogTail
 			return ev.fail("service", platform.Errorf("service_exited", "see "+ex.Log+"; restart hola dev", "%s exited unexpectedly (%v); stopping the local cloud\n%s", ex.Name, ex.Err, text))
-		case paths := <-changes:
-			rel := make([]string, len(paths))
-			for i, p := range paths {
+		case batch := <-changes:
+			rel := make([]string, len(batch.Paths))
+			for i, p := range batch.Paths {
 				rel[i] = relPath(p)
 			}
 			ev.emit("changed", map[string]any{"paths": rel}, "changed: "+strings.Join(rel, ", "))
 			_ = d.deploy(ctx, rel)
+			close(batch.Done)
 		}
 	}
 }

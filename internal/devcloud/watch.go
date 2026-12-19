@@ -104,12 +104,27 @@ func (d *Debouncer) Ready(now time.Time) []string {
 	return out
 }
 
+// Batch is a report of changed paths. The receiver closes Done once it
+// handled them (e.g. redeployed): only then the watcher reads the list
+// again, so files added by the handling (a new lambda) are watched.
+type Batch struct {
+	Paths []string
+	Done  chan struct{}
+}
+
 // Watch polls the paths returned by list (called again after each report,
-// so a manifest change can add files) and sends the changed paths to out,
-// debounced by quiet. It returns when ctx ends.
-func Watch(ctx context.Context, list func() []string, interval, quiet time.Duration, out chan<- []string) {
+// so a manifest change can add files) and sends the changed paths,
+// debounced by quiet, on the returned channel until ctx ends. The first
+// snapshot is taken before it returns: later changes are all seen.
+func Watch(ctx context.Context, list func() []string, interval, quiet time.Duration) <-chan Batch {
+	out := make(chan Batch)
 	paths := list()
 	snap := TakeSnapshot(paths)
+	go watch(ctx, list, paths, snap, interval, quiet, out)
+	return out
+}
+
+func watch(ctx context.Context, list func() []string, paths []string, snap Snapshot, interval, quiet time.Duration, out chan<- Batch) {
 	d := &Debouncer{Quiet: quiet}
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -122,8 +137,14 @@ func Watch(ctx context.Context, list func() []string, interval, quiet time.Durat
 			d.Add(next.Diff(snap), now)
 			snap = next
 			if changed := d.Ready(now); changed != nil {
+				b := Batch{Paths: changed, Done: make(chan struct{})}
 				select {
-				case out <- changed:
+				case out <- b:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-b.Done:
 				case <-ctx.Done():
 					return
 				}

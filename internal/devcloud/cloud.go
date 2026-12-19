@@ -236,6 +236,9 @@ func (c *Cloud) Start(ctx context.Context) (st *State, err error) {
 	return c.State, nil
 }
 
+// APIKey is the API key of the dev project (after Start).
+func (c *Cloud) APIKey() platform.Credentials { return *c.Secrets.APIKey }
+
 // Client is a platform client with the dev API key.
 func (c *Cloud) Client() *platform.Client {
 	return NewClient(c.Ports.Endpoint(), *c.Secrets.APIKey)
