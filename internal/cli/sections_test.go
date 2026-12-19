@@ -273,6 +273,11 @@ func TestSectionsPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.SetRunSecrets(ctx, projectID+"/api", map[string]string{"OLD_TOKEN": "x"})
+	proj, _ := c.GetProject(ctx, projectID)
+	legacyRouter := json.RawMessage(`{"type":"container","hosts":[{"name":"app-1.hola.test","verified":true}],"paths":["/legacy"],"config":{"service":"legacy"}}`)
+	if _, err := c.PatchRouters(ctx, projectID, append(proj.Routers, legacyRouter)); err != nil {
+		t.Fatal(err)
+	}
 
 	out, _, _ := e.run("plan", "--json")
 	ch := changesOf(t, out)
@@ -302,6 +307,9 @@ func TestSectionsPrune(t *testing.T) {
 	}
 	if !f.RunServiceByName("legacy").Suspended {
 		t.Fatal("orphan container not stopped")
+	}
+	if routers := string(mustJSON(f.Routers)); strings.Contains(routers, "legacy") || !strings.Contains(routers, `"service":"api"`) {
+		t.Fatalf("the router of the stopped orphan must go: %s", routers)
 	}
 	if _, ok := f.RunServiceByName("api").Secrets["OLD_TOKEN"]; ok {
 		t.Fatal("orphan secret not deleted")

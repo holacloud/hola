@@ -73,6 +73,9 @@ type Plan struct {
 	blocked []string
 	opts    Options
 	config  map[string]string
+	// pruned are the orphan containers --prune stops: their container
+	// routers are removed too.
+	pruned []string
 }
 
 // Options of the plan.

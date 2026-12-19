@@ -155,11 +155,12 @@ func containerService(r Router) string {
 //     lambda routers (LambdaRoutePaths);
 //   - container routers of the containers of the manifest are owned by
 //     hola: one per container with a path; container routers of other
-//     services are kept;
+//     services are kept, except those of the services in pruned (orphan
+//     containers stopped by --prune), which are removed;
 //   - managed routers use every verified host of the project (API keys can
 //     only route verified hosts), except the hosts where an unmanaged router
 //     already serves the same path.
-func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID string) (*RoutersResult, error) {
+func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID string, pruned ...string) (*RoutersResult, error) {
 	res := &RoutersResult{}
 	var unmanaged []Router
 	var unmanagedRaw []json.RawMessage
@@ -176,9 +177,13 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 			routed = append(routed, c)
 		}
 	}
+	prunedSet := map[string]bool{}
+	for _, name := range pruned {
+		prunedSet[name] = true
+	}
 	isManaged := func(r Router) bool {
 		if NormalizeType(r.Type) == "container" {
-			return containers[containerService(r)]
+			return containers[containerService(r)] || prunedSet[containerService(r)]
 		}
 		return ownsSite && Managed(r.Type)
 	}
@@ -195,7 +200,7 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 				hosts = append(hosts, h)
 			}
 		}
-		if NormalizeType(r.Type) == "container" && containers[containerService(r)] {
+		if NormalizeType(r.Type) == "container" && (containers[containerService(r)] || prunedSet[containerService(r)]) {
 			ownsContainers = true
 		}
 		if isManaged(r) {
@@ -413,7 +418,7 @@ func (p *Plan) planRouters(c *platform.Client, m *manifest.Manifest, st *State, 
 	if m.Static != nil {
 		bucketID = p.ids.Buckets[m.Static.BucketName()]
 	}
-	res, err := DesiredRouters(st.Project.Routers, m, pendingID(bucketID, "bucket."+bucketName(m)))
+	res, err := DesiredRouters(st.Project.Routers, m, pendingID(bucketID, "bucket."+bucketName(m)), p.pruned...)
 	if err != nil {
 		return err
 	}
@@ -448,7 +453,7 @@ func (p *Plan) planRouters(c *platform.Client, m *manifest.Manifest, st *State, 
 				return fmt.Errorf("bucket %s has no id", m.Static.BucketName())
 			}
 		}
-		res, err := DesiredRouters(project.Routers, m, bid)
+		res, err := DesiredRouters(project.Routers, m, bid, p.pruned...)
 		if err != nil {
 			return err
 		}

@@ -91,7 +91,8 @@ schedules:                             # validated only: NOT deployed (no cron y
   in `config`. Secrets are for containers.
 - Buckets, containers: with the key present (even `[]`), the project's other
   buckets/run services are orphans. `--prune` deletes only empty buckets and
-  only stops containers (run has no delete).
+  only stops containers (run has no delete), removing their container
+  routers.
 - Containers: `build` runs `docker build` locally and uploads the image
   (content-addressed tag, no push when unchanged); `image` exports a docker
   image (mutable tags such as `latest` are not re-detected); `tag` deploys a

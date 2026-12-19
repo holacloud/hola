@@ -202,8 +202,9 @@ las lambdas.
 
 Huérfanos: con la clave `containers` presente (aunque sea `[]`), los demás
 servicios de run del proyecto son huérfanos. **run no tiene API para borrar
-servicios**: `--prune` los **detiene** (`stop`: sin contenedores ni rutas,
-con sus imágenes y configuración) y un servicio detenido deja de aparecer.
+servicios**: `--prune` los **detiene** (`stop`: sin contenedores, con sus
+imágenes y configuración) y quita sus routers `container`; un servicio
+detenido deja de aparecer en el plan.
 Un contenedor del manifiesto detenido se reanuda en el siguiente deploy.
 
 ### Schedules (solo validación)
