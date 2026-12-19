@@ -75,6 +75,8 @@ func commands() []command {
 		{"logs", "show the logs of the project", (*App).cmdLogs},
 		{"pull", "export the project into hola.yaml and files", (*App).cmdPull},
 		{"open", "print the URL of the project", (*App).cmdOpen},
+		{"mcp", "run the MCP server for AI agents (stdio)", (*App).cmdMcp},
+		{"docs", "print the guide for AI agents", (*App).cmdDocs},
 		{"version", "print the version", (*App).cmdVersion},
 	}
 }
