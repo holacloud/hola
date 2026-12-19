@@ -216,10 +216,16 @@ func BuildRemote(ctx context.Context, c *platform.Client, st *plan.State, existi
 	lambdas := append([]platform.Lambda(nil), st.Lambdas...)
 	sort.SliceStable(lambdas, func(i, j int) bool { return lambdas[i].Name < lambdas[j].Name })
 	seen := map[string]bool{}
+	count := map[string]int{}
+	for _, l := range lambdas {
+		count[l.Name]++
+	}
 	for _, l := range lambdas {
 		if seen[l.Name] {
-			res.warn("lambda %q: several lambdas with that name, pulled the first one only (%s skipped)", l.Name, l.ID)
 			continue
+		}
+		if count[l.Name] > 1 {
+			res.warn("lambda %q: %d lambdas with that name, pulled %s only", l.Name, count[l.Name], l.ID)
 		}
 		if !nameRe.MatchString(l.Name) {
 			res.warn("lambda %q (%s): name not valid in a manifest, skipped", l.Name, l.ID)

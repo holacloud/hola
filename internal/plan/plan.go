@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/holacloud/hola/internal/manifest"
@@ -264,7 +265,7 @@ func (p *Plan) planDatabases(c *platform.Client, m *manifest.Manifest, st *State
 		}
 	}
 	seen := map[string]bool{}
-	for _, db := range st.Databases {
+	for _, db := range sortedDatabases(st.Databases, m) {
 		if _, ok := m.Databases[db.Name]; ok && !seen[db.Name] {
 			seen[db.Name] = true
 			continue
@@ -274,6 +275,22 @@ func (p *Plan) planDatabases(c *platform.Client, m *manifest.Manifest, st *State
 			return c.DeleteDatabase(ctx, id)
 		}})
 	}
+}
+
+// sortedDatabases orders by name then id, keeping the managed one (the
+// first of its name in the platform list) first among duplicates.
+func sortedDatabases(dbs []platform.Database, m *manifest.Manifest) []platform.Database {
+	out := append([]platform.Database(nil), dbs...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		if _, managed := m.Databases[out[i].Name]; managed {
+			return false // keep platform order: the first one is managed
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func countDatabases(dbs []platform.Database, name string) int {
@@ -400,7 +417,14 @@ func (p *Plan) planLambdas(c *platform.Client, m *manifest.Manifest, st *State, 
 			}
 		}
 	}
-	for _, l := range st.Lambdas {
+	orphans := append([]platform.Lambda(nil), st.Lambdas...)
+	sort.SliceStable(orphans, func(i, j int) bool {
+		if orphans[i].Name != orphans[j].Name {
+			return orphans[i].Name < orphans[j].Name
+		}
+		return orphans[i].ID < orphans[j].ID
+	})
+	for _, l := range orphans {
 		if managed[l.Name] {
 			continue
 		}

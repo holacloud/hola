@@ -185,6 +185,8 @@ func (a *App) cmdPlan(ctx context.Context, args []string) error {
 	return nil
 }
 
+const maxOrphansListed = 10
+
 var symbols = map[string]string{plan.Create: "+", plan.Update: "~", plan.Delete: "-", plan.Noop: "=", plan.Orphan: "?", plan.Skip: "!"}
 
 func (a *App) printChange(ch *plan.Change) {
@@ -200,13 +202,27 @@ func (a *App) printChange(ch *plan.Change) {
 
 func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	a.printf("Plan for %s: %s on %s\n", p.Env, p.ProjectID, p.Endpoint.Domain)
+	// many orphans (a project managed by hand) are summarised
+	collapse := !verbose && p.Summary[plan.Orphan] > maxOrphansListed
 	hidden := 0
+	orphans := map[string]int{}
 	for _, ch := range p.Changes {
 		if ch.Action == plan.Noop && !verbose {
 			hidden++
 			continue
 		}
+		if ch.Action == plan.Orphan && collapse {
+			orphans[ch.Resource]++
+			continue
+		}
 		a.printChange(ch)
+	}
+	if collapse {
+		var parts []string
+		for _, r := range sortedKeys(orphans) {
+			parts = append(parts, fmt.Sprintf("%d %s", orphans[r], r))
+		}
+		a.printf("  ? %d orphans not in the manifest (%s): --verbose lists them, --prune deletes them\n", p.Summary[plan.Orphan], strings.Join(parts, ", "))
 	}
 	if hidden > 0 {
 		a.printf("  = %d unchanged (--verbose lists them)\n", hidden)
