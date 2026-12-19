@@ -139,6 +139,8 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-project-<project_id>`). `--json` da un evento JSON por línea. |
 | `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, y la web estática (configuración y ficheros) a `hola.yaml`. |
 | `hola open` | Imprime la URL del proyecto (primer host verificado). |
+| `hola mcp` | Servidor MCP por stdio para agentes de IA (ver [Servidor MCP](#servidor-mcp)). |
+| `hola docs` | Imprime la guía para agentes de IA ([`AGENTS.md`](AGENTS.md)). |
 | `hola version` | Versión. |
 
 ### `plan` y `deploy`
@@ -254,6 +256,67 @@ hola open --env staging
   `--yes` si el plan borra algo.
 - Las credenciales por variables de entorno (`HOLA_API_KEY`/`HOLA_API_SECRET`)
   no tocan disco.
+- Con MCP, `hola mcp` da las mismas operaciones como herramientas; la guía
+  concisa para agentes está en [`AGENTS.md`](AGENTS.md) (`hola docs`).
+
+## Servidor MCP
+
+`hola mcp` es un servidor [MCP](https://modelcontextprotocol.io) (JSON-RPC
+2.0 por stdin/stdout, con el SDK oficial de Go) para que un agente (Claude
+Code, etc.) opere el proyecto del directorio de trabajo: el de `hola.yaml`.
+No pregunta nada y por stdout solo escribe el protocolo.
+
+Registro, desde el directorio del proyecto:
+
+```sh
+claude mcp add hola -- hola mcp
+```
+
+En cualquier otro cliente:
+
+```json
+{
+  "mcpServers": {
+    "hola": { "command": "hola", "args": ["mcp"], "env": { "HOLA_ENV": "staging" } }
+  }
+}
+```
+
+Herramientas (el resultado es el mismo JSON que `--json`; los errores llevan
+`isError` y `{code, message, hint}`):
+
+| Herramienta | Qué hace |
+|---|---|
+| `hola_validate {dir?}` | `hola validate`, sin llamar a la plataforma. |
+| `hola_plan {dir?, env?, prune?, skip_routers?}` | El plan, igual que `hola plan --json`. |
+| `hola_deploy {dir?, env?, prune?, skip_routers?, confirm}` | Aplica el plan. Exige `confirm: true` (también para borrar con `prune`). |
+| `hola_logs {env?, source?, grep?, request_id?, limit?, since?}` | Últimos eventos (100 por defecto, 1000 como mucho, mensajes largos recortados, 256 KiB en total). Sin `follow`. |
+| `hola_whoami {env?}` | Proyecto de la API key y si coincide con el entorno (sin la key). |
+| `hola_open {env?}` | URL del proyecto (no abre el navegador). |
+| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, routers y hosts. |
+| `hola_db_find {env?, database, collection, filter?, limit?}` | Consulta de solo lectura de una colección (20 documentos por defecto, 200 como mucho). `filter` es un filtro (`{"name": "Ana"}`) o un cuerpo de `find` de inceptiondb (`{"index": "by-id", "value": "x"}`). |
+| `hola_pull {dir, env?, force?, skip_routers?}` | `hola pull --dir`. |
+
+Todas aceptan `dir` (directorio de `hola.yaml`; por defecto, el de trabajo);
+en `hola_pull` es obligatorio.
+
+Recursos: `hola://manifest` (el `hola.yaml`) y `hola://docs` (la guía para
+agentes, [`AGENTS.md`](AGENTS.md), que también imprime `hola docs`).
+
+Seguridad:
+
+- `dir` es relativo al directorio de trabajo del servidor y tiene que quedar
+  dentro (se rechazan las rutas absolutas de fuera, `..` y los enlaces
+  simbólicos que salen). Las rutas del manifiesto (`static.dir`, `file` de
+  las lambdas) también: ninguna herramienta lee o escribe fuera
+  (`path_outside_root`). Solo `hola_pull` escribe, y solo en `dir`.
+- Las credenciales salen de `HOLA_API_KEY`/`HOLA_API_SECRET` o de
+  `hola login`, como en la CLI, y nunca aparecen en las respuestas.
+- `hola_deploy` sin `confirm: true` no hace nada (`confirmation_required`).
+  Con `prune` borra los huérfanos del plan: el agente debe usarlo solo si se
+  lo piden.
+- Los routers que no son de `hola` (`proxy`...) se listan sin `config` ni
+  cabeceras.
 
 ## Desarrollo
 
@@ -263,7 +326,8 @@ go test ./...
 $(go env GOROOT)/bin/gofmt -l .
 ```
 
-Paquetes: `cmd/hola` (main), `internal/cli` (comandos y salida),
+Paquetes: `cmd/hola` (main), `hola` (raíz: `AGENTS.md` embebido),
+`internal/cli` (comandos, salida y servidor MCP),
 `internal/manifest` (hola.yaml, validación, plantillas), `internal/platform`
 (clientes de los servicios y errores), `internal/plan` (estado, diff y
 routers), `internal/deploy` (entorno, credenciales y comprobación de
