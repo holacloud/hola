@@ -25,6 +25,11 @@ type Manifest struct {
 	Static       *Static                `yaml:"static,omitempty"`
 	Lambdas      []Lambda               `yaml:"lambdas,omitempty"`
 	Databases    map[string]Database    `yaml:"databases,omitempty"`
+	Buckets      []string               `yaml:"buckets,omitempty"`
+	Config       map[string]string      `yaml:"config,omitempty"`
+	Secrets      []string               `yaml:"secrets,omitempty"`
+	Containers   []Container            `yaml:"containers,omitempty"`
+	Schedules    []Schedule             `yaml:"schedules,omitempty"`
 
 	// Dir is the directory of the manifest: relative paths start there.
 	Dir string `yaml:"-"`
@@ -32,6 +37,21 @@ type Manifest struct {
 	Path string `yaml:"-"`
 	// Warnings found while reading (unknown top level keys...).
 	Warnings []string `yaml:"-"`
+
+	lines    map[string]int
+	declared map[string]bool
+}
+
+// Declared tells whether the manifest has the top level key, even empty
+// (buckets: [] makes the other buckets of the project orphans).
+func (m *Manifest) Declared(key string) bool { return m.declared[key] }
+
+// Declare marks a top level key as present (manifests built in code).
+func (m *Manifest) Declare(key string) {
+	if m.declared == nil {
+		m.declared = map[string]bool{}
+	}
+	m.declared[key] = true
 }
 
 // Environment is one deploy target: a project of a platform domain.
@@ -68,6 +88,29 @@ type Collection struct {
 	Indexes []Index `yaml:"indexes,omitempty"`
 }
 
+// Container is a run service (<project-id>/<name>) built from a local
+// directory, a docker image or a tag already pushed to the platform
+// registry, optionally routed at a path.
+type Container struct {
+	Name   string            `yaml:"name"`
+	Build  string            `yaml:"build,omitempty"`
+	Image  string            `yaml:"image,omitempty"`
+	Tag    string            `yaml:"tag,omitempty"`
+	Port   int               `yaml:"port,omitempty"`
+	Path   string            `yaml:"path,omitempty"`
+	Env    map[string]string `yaml:"env,omitempty"`
+	CPU    float64           `yaml:"cpu,omitempty"`
+	Memory string            `yaml:"memory,omitempty"`
+}
+
+// Schedule is a recurring call (validated only: see README).
+type Schedule struct {
+	Name string `yaml:"name"`
+	Cron string `yaml:"cron"`
+	Call string `yaml:"call,omitempty"` // lambda:<name>
+	HTTP string `yaml:"http,omitempty"` // path of the project
+}
+
 // Index of a collection.
 type Index struct {
 	Name   string   `yaml:"name"`
@@ -85,6 +128,9 @@ const (
 	DefaultStaticIndex  = "index.html"
 	DefaultIndexType    = "map"
 	DefaultLanguage     = "javascript"
+	DefaultPort         = 8080
+	DefaultCPU          = 0.5
+	DefaultMemory       = 512 << 20
 )
 
 // RoutePath returns the router path of the static site (default "/"), in
@@ -131,7 +177,7 @@ func (l Lambda) Lang() string {
 
 // TopLevelKeys known by this version. Unknown ones are warnings so that newer
 // manifests (containers, schedules, secrets...) still work with older CLIs.
-var TopLevelKeys = []string{"project", "environments", "static", "lambdas", "databases"}
+var TopLevelKeys = []string{"project", "environments", "static", "lambdas", "databases", "buckets", "config", "secrets", "containers", "schedules"}
 
 // Load reads and parses a manifest (not validated: see Validate).
 func Load(path string) (*Manifest, error) {
@@ -177,6 +223,10 @@ func Parse(data []byte) (*Manifest, error) {
 		}
 		known.Content = append(known.Content, k, v)
 		errs = append(errs, unknownFields(v, reflect.TypeOf(Manifest{}), k.Value)...)
+		if m.declared == nil {
+			m.declared = map[string]bool{}
+		}
+		m.declared[k.Value] = true
 	}
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("%s", strings.Join(errs, "; "))
@@ -184,7 +234,50 @@ func Parse(data []byte) (*Manifest, error) {
 	if err := known.Decode(m); err != nil {
 		return nil, err
 	}
+	m.lines = map[string]int{}
+	recordLines(known, "", m.lines)
 	return m, nil
+}
+
+// recordLines maps the paths of the document (containers[0].port,
+// config.KEY) to their line, for the errors of Validate.
+func recordLines(n *yaml.Node, path string, lines map[string]int) {
+	if path != "" {
+		if _, ok := lines[path]; !ok {
+			lines[path] = n.Line
+		}
+	}
+	switch n.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			p := k.Value
+			if path != "" {
+				p = path + "." + k.Value
+			}
+			lines[p] = k.Line
+			recordLines(n.Content[i+1], p, lines)
+		}
+	case yaml.SequenceNode:
+		for i, item := range n.Content {
+			recordLines(item, fmt.Sprintf("%s[%d]", path, i), lines)
+		}
+	}
+}
+
+// at prefixes the line of path (or of its closest parent) to a message.
+func (m *Manifest) at(path string) string {
+	for p := path; p != ""; {
+		if l, ok := m.lines[p]; ok && l > 0 {
+			return fmt.Sprintf("line %d: %s", l, path)
+		}
+		i := strings.LastIndexAny(p, ".[")
+		if i < 0 {
+			break
+		}
+		p = p[:i]
+	}
+	return path
 }
 
 func contains(list []string, s string) bool {
@@ -461,6 +554,7 @@ func (m *Manifest) Validate() []string {
 			add("%s.path: %s routes to %s, which is served by static; move the lambda under another prefix (e.g. /api/)", where, l.Path, m.Static.RoutePath())
 		}
 	}
+	errs = append(errs, m.validateSections()...)
 	return errs
 }
 
@@ -476,8 +570,12 @@ func (m *Manifest) checkRef(ref Ref) error {
 			return fmt.Errorf("${db.%s}: database %q is not in the manifest", ref.Name, ref.Name)
 		}
 	case "bucket":
-		if m.Static == nil || m.Static.BucketName() != ref.Name {
-			return fmt.Errorf("${bucket.%s}: bucket %q is not in the manifest (static.bucket)", ref.Name, ref.Name)
+		if !contains(m.BucketNames(), ref.Name) {
+			return fmt.Errorf("${bucket.%s}: bucket %q is not in the manifest (static.bucket or buckets)", ref.Name, ref.Name)
+		}
+	case "config":
+		if _, ok := m.Config[ref.Name]; !ok {
+			return fmt.Errorf("${config.%s}: %q is not in config", ref.Name, ref.Name)
 		}
 	}
 	return nil

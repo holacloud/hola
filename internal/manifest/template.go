@@ -12,14 +12,15 @@ import (
 //	${db.<name>}     id of the database <name> in the environment
 //	${bucket.<name>} id of the bucket <name> (static.bucket)
 //	${env}           name of the environment
+//	${config.<KEY>}  value of KEY in config
 //
 // Only these namespaces are placeholders, so JavaScript template literals
 // such as `${name}` are left alone. $${db.x} produces a literal ${db.x}.
-var placeholderRe = regexp.MustCompile(`\$?\$\{(db|bucket|env)(\.[^}\s]*)?\}`)
+var placeholderRe = regexp.MustCompile(`\$?\$\{(db|bucket|env|config)(\.[^}\s]*)?\}`)
 
 // Ref is a placeholder found in code.
 type Ref struct {
-	Kind string // db, bucket, env
+	Kind string // db, bucket, env, config
 	Name string // empty for env
 	Text string
 }
@@ -29,6 +30,7 @@ type Values struct {
 	Env     string
 	DBs     map[string]string // name -> id
 	Buckets map[string]string // name -> id
+	Config  map[string]string // key -> value
 }
 
 // References returns the placeholders of code (escaped ones excluded).
@@ -62,6 +64,13 @@ func Render(code string, v Values) (string, []string, error) {
 				return s
 			}
 			return v.Env
+		case "config":
+			val, ok := v.Config[name]
+			if !ok || name == "" {
+				errs = append(errs, fmt.Sprintf("%s: unknown config %q", s, name))
+				return s
+			}
+			return val
 		case "db", "bucket":
 			ids := v.DBs
 			if kind == "bucket" {

@@ -73,11 +73,11 @@ func out0(t *testing.T, code string, v Values) string {
 }
 
 func TestParseUnknownKeys(t *testing.T) {
-	m, err := Parse([]byte("project: x\nenvironments: {prod: {project_id: project-1}}\ncontainers: {web: {}}\nschedules: []\n"))
+	m, err := Parse([]byte("project: x\nenvironments: {prod: {project_id: project-1}}\nqueues: {jobs: {}}\nworkflows: []\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Warnings) != 2 || !strings.Contains(m.Warnings[0], `"containers"`) {
+	if len(m.Warnings) != 2 || !strings.Contains(m.Warnings[0], `"queues"`) {
 		t.Fatalf("warnings: %v", m.Warnings)
 	}
 	_, err = Parse([]byte("project: x\nlambdas:\n  - {name: a, methd: GET}\n"))
