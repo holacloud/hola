@@ -87,17 +87,14 @@ const (
 	DefaultLanguage     = "javascript"
 )
 
-// RoutePath returns the path of the static site (default "/"), with a
-// trailing slash.
+// RoutePath returns the router path of the static site (default "/"), in
+// the canonical form of Glue (no trailing slash).
 func (s *Static) RoutePath() string {
 	p := strings.TrimSpace(s.Path)
 	if p == "" {
-		return DefaultStaticPath
+		p = DefaultStaticPath
 	}
-	if !strings.HasSuffix(p, "/") {
-		p += "/"
-	}
-	return p
+	return NormalizeRoutePath(p)
 }
 
 // BucketName returns the bucket of the static site (default "site").
@@ -460,7 +457,7 @@ func (m *Manifest) Validate() []string {
 				add("%s (%s): %v", where, l.File, err)
 			}
 		}
-		if m.Static != nil && RoutePrefix(l.Path) == m.Static.RoutePath() {
+		if m.Static != nil && NormalizeRoutePath(RoutePrefix(l.Path)) == m.Static.RoutePath() {
 			add("%s.path: %s routes to %s, which is served by static; move the lambda under another prefix (e.g. /api/)", where, l.Path, m.Static.RoutePath())
 		}
 	}
@@ -484,6 +481,17 @@ func (m *Manifest) checkRef(ref Ref) error {
 		}
 	}
 	return nil
+}
+
+// NormalizeRoutePath is the canonical form of a router path prefix, as Glue
+// compares them: without trailing slashes, "/" for the root ("/api",
+// "/api/" and "/api//" are the same prefix, matched at segment boundaries).
+func NormalizeRoutePath(p string) string {
+	p = strings.TrimRight(strings.TrimSpace(p), "/")
+	if p == "" {
+		return "/"
+	}
+	return p
 }
 
 // RoutePrefix is the router path of a lambda path: the literal prefix

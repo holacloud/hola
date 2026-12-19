@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -147,7 +148,7 @@ func TestDeploySecuenciadorIsIdempotent(t *testing.T) {
 		}
 	}
 	routers := string(mustJSON(f.Routers))
-	for _, want := range []string{`"type":"static"`, `"bucket":"` + f.Buckets[0].ID + `"`, `"paths":["/"]`, `"paths":["/api/patterns","/api/patterns/"]`, `"type":"lambda"`, `app-1.hola.test`} {
+	for _, want := range []string{`"type":"static"`, `"bucket":"` + f.Buckets[0].ID + `"`, `"paths":["/"]`, `"paths":["/api/patterns"]`, `"type":"lambda"`, `app-1.hola.test`} {
 		if !strings.Contains(routers, want) {
 			t.Fatalf("routers miss %s: %s", want, routers)
 		}
@@ -180,7 +181,16 @@ func mustJSON(v any) []byte {
 }
 
 func TestDeployUpdatesOnlyWhatChanged(t *testing.T) {
-	e := setup(t)
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace-on-put=%v", replace), func(t *testing.T) {
+			e := setup(t)
+			e.fake.ReplaceOnPut = replace
+			testDeployUpdatesOnlyWhatChanged(t, e, replace)
+		})
+	}
+}
+
+func testDeployUpdatesOnlyWhatChanged(t *testing.T, e *env, replace bool) {
 	if _, s, code := e.run("deploy"); code != 0 {
 		t.Fatal(s)
 	}
@@ -214,7 +224,11 @@ func TestDeployUpdatesOnlyWhatChanged(t *testing.T) {
 		t.Fatal(s)
 	}
 	calls := strings.Join(e.fake.MutatingCalls(), "\n")
-	if strings.Count(calls, "PATCH lambda") != 1 || strings.Count(calls, "PUT files") != 2 || strings.Count(calls, "DELETE files") != 1 {
+	deletes := 1 // the old copy, on a files service that adds on PUT
+	if replace {
+		deletes = 0
+	}
+	if strings.Count(calls, "PATCH lambda") != 1 || strings.Count(calls, "PUT files") != 2 || strings.Count(calls, "DELETE files") != deletes {
 		t.Fatalf("calls:\n%s", calls)
 	}
 	files := e.fake.Buckets[0].Files

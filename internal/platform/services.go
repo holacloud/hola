@@ -198,9 +198,10 @@ func (c *Client) CreateBucket(ctx context.Context, name string) (*Bucket, error)
 	return &out, err
 }
 
-func (c *Client) ListFiles(ctx context.Context, bucket string) ([]File, error) {
+// ListFiles lists the files of a bucket whose name starts with prefix.
+func (c *Client) ListFiles(ctx context.Context, bucket, prefix string) ([]File, error) {
 	var out []File
-	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodGet, Path: "/v1/buckets/" + url.PathEscape(bucket) + "/list/"}, &out)
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodGet, Path: "/v1/buckets/" + url.PathEscape(bucket) + "/list/" + PathEscape(prefix)}, &out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, err
 }

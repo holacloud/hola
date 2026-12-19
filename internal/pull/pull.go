@@ -91,7 +91,7 @@ func Pull(ctx context.Context, c *platform.Client, in Input) (*Result, error) {
 	}
 	// static files
 	if remote.Static != nil && remote.BucketID != "" {
-		files, err := c.ListFiles(ctx, remote.BucketID)
+		files, err := c.ListFiles(ctx, remote.BucketID, "")
 		if err != nil {
 			return nil, err
 		}

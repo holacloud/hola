@@ -59,6 +59,10 @@ type Fake struct {
 	ProjectID string
 	Key       platform.Credentials
 
+	// ReplaceOnPut makes PUT replace an existing file (newer files service);
+	// when false every PUT adds a copy (older files service).
+	ReplaceOnPut bool
+
 	// ProjectsAPI enables GET project / PATCH routers with API keys (the
 	// F4 contract). When false they answer 401 like Glue before F4.
 	ProjectsAPI bool
@@ -466,7 +470,16 @@ func (f *Fake) serveFiles(w http.ResponseWriter, r *http.Request, body []byte) {
 	switch r.Method {
 	case "PUT":
 		fl := &File{ID: f.id("file-"), Name: name, Mime: r.Header.Get("Content-Type"), Data: body}
-		b.Files = append(b.Files, fl) // like files: a PUT always adds
+		if f.ReplaceOnPut {
+			for _, old := range b.Files {
+				if old.Name == name {
+					old.Data, old.Mime = body, fl.Mime
+					writeJSON(w, 200, map[string]any{"id": old.ID, "name": old.Name})
+					return
+				}
+			}
+		}
+		b.Files = append(b.Files, fl)
 		writeJSON(w, 200, map[string]any{"id": fl.ID, "name": fl.Name})
 	case "GET", "DELETE":
 		for i, fl := range b.Files {

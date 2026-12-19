@@ -36,7 +36,7 @@ func TestLambdaRoutePaths(t *testing.T) {
 		t.Fatalf("without static: %v", got)
 	}
 	m.Static = &manifest.Static{Dir: "public"}
-	if got := LambdaRoutePaths(m); !reflect.DeepEqual(got, []string{"/api/patterns", "/api/patterns/", "/whoami"}) {
+	if got := LambdaRoutePaths(m); !reflect.DeepEqual(got, []string{"/api/patterns", "/whoami"}) {
 		t.Fatalf("with static: %v", got)
 	}
 	if got := LambdaRoutePaths(&manifest.Manifest{}); got != nil {
@@ -71,7 +71,7 @@ func TestDesiredRoutersStaticAndLambdas(t *testing.T) {
 	if static.Config["bucket"] != "bucket-1" || static.Config["spa"] != true || static.Config["index"] != "index.html" || static.Config["root"] != "" || !reflect.DeepEqual(static.Paths, []string{"/"}) {
 		t.Fatalf("static config: %+v", static)
 	}
-	if lambda.Type != "lambda" || !reflect.DeepEqual(lambda.Paths, []string{"/api/items", "/api/items/"}) || len(lambda.Hosts) != 2 || lambda.HeadersIn["X-K"] != "v" {
+	if lambda.Type != "lambda" || !reflect.DeepEqual(lambda.Paths, []string{"/api/items"}) || len(lambda.Hosts) != 2 || lambda.HeadersIn["X-K"] != "v" {
 		t.Fatalf("lambda router: %+v", lambda)
 	}
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "b.example.com: path / is served by a proxy router") {
@@ -116,6 +116,26 @@ func TestDesiredRoutersPathTakenOnEveryHost(t *testing.T) {
 	}
 	if !reflect.DeepEqual(paths, []string{"static:/", "lambda:/whoami"}) {
 		t.Fatalf("after: %v", paths)
+	}
+}
+
+func TestDesiredRoutersSkipsUnverifiedHosts(t *testing.T) {
+	cur := `{"type":"","hosts":[{"name":"a.hola.cloud","verified":true},{"name":"new.example.com","verified":false}],"config":null}`
+	m := &manifest.Manifest{Static: &manifest.Static{Dir: "public", Path: "/app/"}, Lambdas: lambdas("/app2/{x}")}
+	res, err := DesiredRouters(raws(t, cur), m, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range res.After {
+		if !reflect.DeepEqual(v.Hosts, []string{"a.hola.cloud"}) {
+			t.Fatalf("unverified host routed: %+v", v)
+		}
+	}
+	if res.After[0].Paths[0] != "/app" || res.After[1].Paths[0] != "/app2" {
+		t.Fatalf("paths not normalized: %+v", res.After)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "new.example.com is not verified") {
+		t.Fatalf("warnings: %v", res.Warnings)
 	}
 }
 

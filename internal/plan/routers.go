@@ -70,7 +70,15 @@ func normPaths(p []string) []string {
 	if len(p) == 0 {
 		return []string{"/"}
 	}
-	out := append([]string(nil), p...)
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range p {
+		n := manifest.NormalizeRoutePath(x)
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
 	sort.Strings(out)
 	return out
 }
@@ -98,7 +106,8 @@ func view(r Router) RouterView {
 }
 
 // LambdaRoutePaths returns the router paths of the lambdas: "/" when there
-// is no static site, else the literal prefixes of the lambda paths.
+// is no static site, else the literal prefixes of the lambda paths in the
+// canonical form of Glue (/api/patterns/{id} -> /api/patterns), deduped.
 func LambdaRoutePaths(m *manifest.Manifest) []string {
 	if len(m.Lambdas) == 0 {
 		return nil
@@ -109,7 +118,7 @@ func LambdaRoutePaths(m *manifest.Manifest) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, l := range m.Lambdas {
-		p := manifest.RoutePrefix(l.Path)
+		p := manifest.NormalizeRoutePath(manifest.RoutePrefix(l.Path))
 		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
@@ -150,8 +159,9 @@ func (r *RoutersResult) Changed() bool {
 //   - routers of other types (proxy...) are kept as they are, in place;
 //   - lambda and static routers are owned by hola: replaced by one static
 //     router (static.path) and lambda routers (LambdaRoutePaths);
-//   - managed routers use every host of the project, except the hosts where
-//     an unmanaged router already serves the same path.
+//   - managed routers use every verified host of the project (API keys can
+//     only route verified hosts), except the hosts where an unmanaged router
+//     already serves the same path.
 func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID string) (*RoutersResult, error) {
 	res := &RoutersResult{}
 	var unmanaged []Router
@@ -179,8 +189,12 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 			unmanagedRaw = append(unmanagedRaw, raw)
 		}
 	}
+	var verified []Host
 	for _, h := range hosts {
 		res.Hosts = append(res.Hosts, h.Name)
+		if h.Verified {
+			verified = append(verified, h)
+		}
 	}
 
 	lambdaPaths := LambdaRoutePaths(m)
@@ -191,14 +205,21 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 		return res, nil
 	}
 	res.Managed = true
-	if len(hosts) == 0 {
-		res.Warnings = append(res.Warnings, "the project has no hosts: add one in the console to serve the site")
+	if len(verified) == 0 {
+		res.Warnings = append(res.Warnings, "the project has no verified hosts: add one in the console to serve the site")
+	}
+	for _, r := range managed {
+		for _, h := range r.Hosts {
+			if !h.Verified {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("host %s is not verified: it is not routed (verify it in the console)", h.Name))
+			}
+		}
 	}
 
 	// hostsFor returns the hosts a managed router at path p can use.
 	hostsFor := func(p string) []Host {
 		var out []Host
-		for _, h := range hosts {
+		for _, h := range verified {
 			taken := false
 			for _, u := range unmanaged {
 				for _, uh := range u.Hosts {

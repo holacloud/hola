@@ -142,13 +142,7 @@ func (p *Plan) planStatic(c *platform.Client, m *manifest.Manifest, st *State) e
 			if err != nil {
 				return err
 			}
-			// a PUT adds a file: remove the previous versions first
-			for range cur {
-				if err := c.DeleteFile(ctx, bucketID(), lf.Name); err != nil && !platform.IsStatus(err, 404) {
-					return err
-				}
-			}
-			return c.PutFile(ctx, bucketID(), lf.Name, ContentType(lf.Name), data)
+			return putFile(ctx, c, bucketID(), lf, data)
 		}
 		size := fmt.Sprintf("%d bytes", lf.Size)
 		switch {
@@ -188,4 +182,41 @@ func (p *Plan) planStatic(c *platform.Client, m *manifest.Manifest, st *State) e
 		}})
 	}
 	return nil
+}
+
+// putFile uploads a file and makes sure the bucket ends with one copy of it
+// with the new content. Newer files services replace on PUT; older ones add
+// a record per PUT (and serve the first one), so extra copies are deleted
+// and the upload repeated if the copy left is not the new one.
+func putFile(ctx context.Context, c *platform.Client, bucket string, lf LocalFile, data []byte) error {
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := c.PutFile(ctx, bucket, lf.Name, ContentType(lf.Name), data); err != nil {
+			return err
+		}
+		for i := 0; i < 16; i++ {
+			list, err := c.ListFiles(ctx, bucket, lf.Name)
+			if err != nil {
+				return err
+			}
+			var copies []platform.File
+			for _, f := range list {
+				if f.Name == lf.Name {
+					copies = append(copies, f)
+				}
+			}
+			if len(copies) == 1 {
+				if copies[0].HashSha256 == "" || strings.EqualFold(copies[0].HashSha256, lf.Sha256) {
+					return nil
+				}
+				break // the new copy was deleted: upload again
+			}
+			if len(copies) == 0 {
+				break
+			}
+			if err := c.DeleteFile(ctx, bucket, lf.Name); err != nil && !platform.IsStatus(err, 404) {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("file %s: could not leave a single copy in the bucket", lf.Name)
 }

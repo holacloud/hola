@@ -72,7 +72,7 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 	}
 	if m.Static != nil {
 		if b := firstBucket(st.Buckets, m.Static.BucketName()); b.ID != "" {
-			if st.Files[b.ID], err = c.ListFiles(ctx, b.ID); err != nil {
+			if st.Files[b.ID], err = c.ListFiles(ctx, b.ID, ""); err != nil {
 				return nil, err
 			}
 		}
