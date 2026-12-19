@@ -33,6 +33,33 @@ Rules:
   never ask the user to paste a secret into the conversation: ask them to run
   `hola login` themselves.
 
+## Local cloud: `hola dev`
+
+`hola dev` runs hola.cloud locally for the project of the current directory
+(Glue, inceptiondb, instantlogs, lambdas, files on 127.0.0.1), seeds a dev
+project and API key, deploys `hola.yaml` to the implicit environment `dev`
+(no need to declare it or to have a `project_id`) and redeploys when the
+manifest, the static dir or a lambda file changes. Use it to try changes
+before deploying anywhere else.
+
+- Run `hola dev --json` in the background. One JSON object per line:
+  wait for `{"event":"url","url":"http://<project>.localhost:18000/"}`,
+  then after each edit wait for the next `deployed` (`applied`, `trigger`)
+  or `error` (`phase`, `error.code`, `error.hint`). An `error` with phase
+  `deploy` keeps hola dev running: fix the files and save.
+  `error` with phase `service` or `start` means it stopped.
+- While it runs, `--env dev` (CLI) or `env: "dev"` (MCP) targets it:
+  `hola logs --env dev --json`, `hola plan --env dev`, `hola_resources`,
+  `hola_db_find`. `hola dev --once` deploys to it and exits.
+- Errors: `dev_not_running` (start `hola dev`), `dev_running` (one per
+  project: use `--once`), `port_in_use` (`--port-base 18100`),
+  `platform_binaries_missing` (the user runs
+  `HOLA_SRC=<platform checkout> hola dev install`).
+- State lives in `.hola/dev/` (git-ignored, keys 0600); `rm -rf .hola/dev`
+  resets the local data. Never use ports 19000-19999 (shared e2e platform).
+- Ctrl+C (SIGINT/SIGTERM) stops every service; do not kill the services
+  one by one.
+
 ## Manifest essentials
 
 ```yaml
@@ -59,6 +86,7 @@ databases:
 
 - Resources are identified by name; paths are relative to `hola.yaml`.
 - The environment is `env` (`--env`), else `HOLA_ENV`, else the only one.
+  `dev`, when not declared, is the local cloud of `hola dev`.
 - Quote paths with `{...}` inside inline maps: `path: "/api/items/{id}"`.
 - Lambdas must not live under the static path: with `static.path: /`, put
   them under a prefix such as `/api/`.
@@ -105,6 +133,7 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `routers_unavailable` | old platform: retry with `skip_routers` (`--skip-routers`) |
 | `network_error`, `dns_error` | platform unreachable: check `HOLA_DOMAIN`, `HOLA_PLATFORM_SCHEME`, `HOLA_PLATFORM_PORT` |
 | `database_not_found`, `collection_not_found` | `hola_db_find`: check the names with `hola_resources`; `hola_deploy` creates the ones of `hola.yaml` |
+| `dev_not_running` | start `hola dev` in the project directory (local cloud, env `dev`) |
 | `path_outside_root` | MCP only: `dir` and the manifest paths must stay inside the server's working directory |
 
 Plan warnings worth acting on: unverified hosts (verify the domain in the

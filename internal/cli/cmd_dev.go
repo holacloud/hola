@@ -90,7 +90,7 @@ func (a *App) cmdDev(ctx context.Context, args []string) error {
 	fs := a.flags("dev", &c)
 	portBase := fs.Int("port-base", devcloud.DefaultPortBase, "first port of the local cloud (it uses 10 ports; never 19000-19999)")
 	binDir := fs.String("platform-bin", "", "directory with the platform binaries (default $HOLA_DEV_BIN, "+devcloud.DefaultBinDir()+", then PATH)")
-	once := fs.Bool("once", false, "deploy once to the local cloud already running (another `hola dev`) and exit")
+	once := fs.Bool("once", false, "deploy once to the local cloud already running (started by another hola dev) and exit")
 	prune := fs.Bool("prune", false, "delete resources of the dev project that are not in the manifest")
 	noWatch := fs.Bool("no-watch", false, "start and deploy, but do not redeploy on changes")
 	fs.Usage = func() {
