@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/holacloud/hola/internal/deploy"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/platform"
 )
@@ -75,6 +76,7 @@ func commands() []command {
 		{"logs", "show the logs of the project", (*App).cmdLogs},
 		{"pull", "export the project into hola.yaml and files", (*App).cmdPull},
 		{"open", "print the URL of the project", (*App).cmdOpen},
+		{"dev", "run a local hola.cloud and redeploy on changes", (*App).cmdDev},
 		{"mcp", "run the MCP server for AI agents (stdio)", (*App).cmdMcp},
 		{"docs", "print the guide for AI agents", (*App).cmdDocs},
 		{"version", "print the version", (*App).cmdVersion},
@@ -161,7 +163,7 @@ func exitCode(e *platform.Error) int {
 		return ExitAuth
 	case "confirmation_required":
 		return ExitConfirm
-	case "network_error", "dns_error":
+	case "network_error", "dns_error", "dev_not_running":
 		return ExitNetwork
 	}
 	return ExitError
@@ -234,6 +236,14 @@ func (a *App) parse(fs *flag.FlagSet, c *common, args []string) error {
 
 // loadManifest reads and validates the manifest.
 func (a *App) loadManifest(path string) (*manifest.Manifest, error) {
+	return a.loadManifestFor(path, "")
+}
+
+// loadManifestFor reads and validates the manifest for environment env.
+// For the implicit dev environment (the local cloud) the environments of
+// the manifest are not checked: `hola init && hola dev` works before the
+// project exists on hola.cloud.
+func (a *App) loadManifestFor(path, env string) (*manifest.Manifest, error) {
 	m, err := manifest.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, platform.Errorf("manifest_not_found", "run `hola init` or pass -m <file>", "%s not found", path)
@@ -241,7 +251,13 @@ func (a *App) loadManifest(path string) (*manifest.Manifest, error) {
 	if err != nil {
 		return nil, platform.Errorf("invalid_manifest", "run `hola validate`", "%v", err)
 	}
-	if errs := m.Validate(); len(errs) > 0 {
+	check := m
+	if deploy.IsDevEnv(m, env) {
+		dev := *m
+		dev.Environments = map[string]manifest.Environment{"dev": {ProjectID: "project-dev"}}
+		check = &dev
+	}
+	if errs := check.Validate(); len(errs) > 0 {
 		msg := errs[0]
 		if len(errs) > 1 {
 			msg = fmt.Sprintf("%s (and %d more)", errs[0], len(errs)-1)

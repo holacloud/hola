@@ -5,9 +5,11 @@ package deploy
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/holacloud/hola/internal/credentials"
+	"github.com/holacloud/hola/internal/devcloud"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/plan"
 	"github.com/holacloud/hola/internal/platform"
@@ -27,8 +29,13 @@ type Target struct {
 // NewClient is how the CLI builds platform clients (tests replace it).
 var NewClient = platform.New
 
-// Resolve picks the environment of the manifest and its credentials.
+// Resolve picks the environment of the manifest and its credentials. The
+// environment dev, when the manifest does not declare it, is the local cloud
+// of `hola dev` (see ResolveDev).
 func Resolve(m *manifest.Manifest, envFlag string) (*Target, error) {
+	if IsDevEnv(m, envFlag) {
+		return ResolveDev(m)
+	}
 	name, env, err := m.ResolveEnv(envFlag)
 	if err != nil {
 		return nil, platform.Errorf("unknown_env", "environments: "+strings.Join(m.EnvNames(), ", "), "%v", err)
@@ -74,4 +81,44 @@ func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
 		return nil, err
 	}
 	return plan.Build(t.Client, t.Manifest, st, plan.Options{Env: t.Env, ProjectID: t.ProjectID, Prune: o.Prune, SkipRouters: o.SkipRouters})
+}
+
+// IsDevEnv tells whether the environment chosen (flag, else HOLA_ENV) is the
+// implicit dev environment: "dev" and not declared in the manifest.
+func IsDevEnv(m *manifest.Manifest, envFlag string) bool {
+	name := strings.TrimSpace(envFlag)
+	if name == "" {
+		name = strings.TrimSpace(os.Getenv("HOLA_ENV"))
+	}
+	if name != devcloud.Env {
+		return false
+	}
+	_, declared := m.Environments[name]
+	return !declared
+}
+
+// ResolveDev targets the local cloud of the manifest directory: the state
+// file and the dev API key in .hola/dev (written by `hola dev`).
+func ResolveDev(m *manifest.Manifest) (*Target, error) {
+	l := devcloud.LayoutFor(m.Dir)
+	st, err := l.Running()
+	if err != nil {
+		return nil, err
+	}
+	sec, err := l.LoadSecrets()
+	if err != nil {
+		return nil, err
+	}
+	if sec.APIKey == nil {
+		return nil, platform.Errorf("dev_not_running", "restart `hola dev`", "the local cloud has no API key yet")
+	}
+	return DevTarget(m, st, *sec.APIKey), nil
+}
+
+// DevTarget is the target of a running local cloud.
+func DevTarget(m *manifest.Manifest, st *devcloud.State, key platform.Credentials) *Target {
+	ep := st.Endpoint()
+	c := NewClient(ep, key)
+	devcloud.UseLoopback(c)
+	return &Target{Env: devcloud.Env, ProjectID: st.ProjectID, Endpoint: ep, KeySource: credentials.Source("dev"), Client: c, Manifest: m}
 }
