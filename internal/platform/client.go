@@ -25,6 +25,7 @@ const (
 	ServiceInceptionDB = "inceptiondb"
 	ServiceFiles       = "files"
 	ServiceLogs        = "instantlogs"
+	ServiceRun         = "run"
 )
 
 // DefaultDomain is the public hola.cloud platform.
@@ -105,6 +106,15 @@ type Request struct {
 	Body        any
 	ContentType string
 	Stream      bool // use StreamHTTP and return the open response
+	// Basic sends the API key as HTTP Basic credentials (docker registry)
+	// instead of the Api-Key/Api-Secret headers.
+	Basic bool
+	// Header holds extra request headers.
+	Header http.Header
+	// Length is the size of an io.Reader body (0: unknown, chunked).
+	Length int64
+	// NoTimeout disables the timeout of the client (long uploads).
+	NoTimeout bool
 }
 
 func (c *Client) newRequest(ctx context.Context, r Request) (*http.Request, error) {
@@ -141,9 +151,21 @@ func (c *Client) newRequest(ctx context.Context, r Request) (*http.Request, erro
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	if r.Length > 0 {
+		req.ContentLength = r.Length
+	}
+	for k, vs := range r.Header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
 	if c.Credentials.APIKey != "" {
-		req.Header.Set("Api-Key", c.Credentials.APIKey)
-		req.Header.Set("Api-Secret", c.Credentials.APISecret)
+		if r.Basic {
+			req.SetBasicAuth(c.Credentials.APIKey, c.Credentials.APISecret)
+		} else {
+			req.Header.Set("Api-Key", c.Credentials.APIKey)
+			req.Header.Set("Api-Secret", c.Credentials.APISecret)
+		}
 	}
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
@@ -191,26 +213,38 @@ func (c *Client) Do(ctx context.Context, r Request, out any) (int, error) {
 
 // DoRaw sends the request and returns the body of a 2xx response.
 func (c *Client) DoRaw(ctx context.Context, r Request) (int, []byte, error) {
+	status, _, body, err := c.DoResp(ctx, r)
+	return status, body, err
+}
+
+// DoResp is DoRaw that also returns the response headers.
+func (c *Client) DoResp(ctx context.Context, r Request) (int, http.Header, []byte, error) {
 	req, err := c.newRequest(ctx, r)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	resp, err := c.HTTP.Do(req)
+	hc := c.HTTP
+	if r.NoTimeout && hc.Timeout != 0 {
+		copy := *hc
+		copy.Timeout = 0
+		hc = &copy
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
-		return 0, nil, c.networkError(r, err)
+		return 0, nil, nil, c.networkError(r, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, nil, c.networkError(r, err)
+		return resp.StatusCode, resp.Header, nil, c.networkError(r, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		e := ParseError(resp.StatusCode, body)
 		e.Service = r.Service
 		e.Request = c.describe(r)
-		return resp.StatusCode, body, e
+		return resp.StatusCode, resp.Header, body, e
 	}
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, resp.Header, body, nil
 }
 
 // Open sends the request and returns the open body of a 2xx response (the

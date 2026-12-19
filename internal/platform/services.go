@@ -299,3 +299,10 @@ func (c *Client) FilterLogs(ctx context.Context, projectID string, regex []strin
 	}
 	return c.Open(ctx, Request{Service: ServiceLogs, Method: http.MethodGet, Path: "/v1/loggers/" + url.PathEscape(LoggerID(projectID)) + "/filter", Query: q})
 }
+
+// DeleteBucket deletes a bucket (files does not delete its files: empty it
+// first).
+func (c *Client) DeleteBucket(ctx context.Context, id string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodDelete, Path: "/v1/buckets/" + url.PathEscape(id)}, nil)
+	return err
+}
