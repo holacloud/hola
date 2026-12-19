@@ -48,6 +48,9 @@ func (v RouterView) String() string {
 	if v.Type == "static" {
 		s += fmt.Sprintf(" (bucket %v)", v.Config["bucket"])
 	}
+	if v.Type == "container" {
+		s += fmt.Sprintf(" (service %v)", v.Config["service"])
+	}
 	return s
 }
 
@@ -92,6 +95,9 @@ func view(r Router) RouterView {
 	if v.Config == nil {
 		v.Config = map[string]any{}
 	}
+	if v.Type == "container" {
+		v.Config = map[string]any{"service": v.Config["service"]}
+	}
 	if v.Type == "static" {
 		// compare only the settings hola manages
 		c := map[string]any{}
@@ -105,28 +111,9 @@ func view(r Router) RouterView {
 	return v
 }
 
-// LambdaRoutePaths returns the router paths of the lambdas: "/" when there
-// is no static site, else the literal prefixes of the lambda paths in the
-// canonical form of Glue (/api/patterns/{id} -> /api/patterns), deduped.
-func LambdaRoutePaths(m *manifest.Manifest) []string {
-	if len(m.Lambdas) == 0 {
-		return nil
-	}
-	if m.Static == nil {
-		return []string{"/"}
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, l := range m.Lambdas {
-		p := manifest.NormalizeRoutePath(manifest.RoutePrefix(l.Path))
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
+// LambdaRoutePaths returns the router paths of the lambdas (see
+// manifest.LambdaRoutePaths).
+func LambdaRoutePaths(m *manifest.Manifest) []string { return manifest.LambdaRoutePaths(m) }
 
 // RoutersResult is the outcome of DesiredRouters.
 type RoutersResult struct {
@@ -155,10 +142,20 @@ func (r *RoutersResult) Changed() bool {
 	return strings.Join(a, "\n") != strings.Join(b, "\n")
 }
 
+// containerService is the run service of a container router.
+func containerService(r Router) string {
+	s, _ := r.Config["service"].(string)
+	return s
+}
+
 // DesiredRouters computes the routers of the project for the manifest:
 //   - routers of other types (proxy...) are kept as they are, in place;
-//   - lambda and static routers are owned by hola: replaced by one static
-//     router (static.path) and lambda routers (LambdaRoutePaths);
+//   - lambda and static routers are owned by hola when the manifest has
+//     static or lambdas: replaced by one static router (static.path) and
+//     lambda routers (LambdaRoutePaths);
+//   - container routers of the containers of the manifest are owned by
+//     hola: one per container with a path; container routers of other
+//     services are kept;
 //   - managed routers use every verified host of the project (API keys can
 //     only route verified hosts), except the hosts where an unmanaged router
 //     already serves the same path.
@@ -169,6 +166,23 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 	var managed []Router
 	var hosts []Host
 	seenHost := map[string]bool{}
+	lambdaPaths := LambdaRoutePaths(m)
+	ownsSite := m.Static != nil || len(lambdaPaths) > 0
+	containers := map[string]bool{}
+	var routed []manifest.Container
+	for _, c := range m.Containers {
+		containers[c.Name] = true
+		if c.RoutePath() != "" {
+			routed = append(routed, c)
+		}
+	}
+	isManaged := func(r Router) bool {
+		if NormalizeType(r.Type) == "container" {
+			return containers[containerService(r)]
+		}
+		return ownsSite && Managed(r.Type)
+	}
+	ownsContainers := false
 	for i, raw := range current {
 		var r Router
 		if err := json.Unmarshal(raw, &r); err != nil {
@@ -181,7 +195,10 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 				hosts = append(hosts, h)
 			}
 		}
-		if Managed(r.Type) {
+		if NormalizeType(r.Type) == "container" && containers[containerService(r)] {
+			ownsContainers = true
+		}
+		if isManaged(r) {
 			managed = append(managed, r)
 			res.Before = append(res.Before, view(r))
 		} else {
@@ -197,8 +214,7 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 		}
 	}
 
-	lambdaPaths := LambdaRoutePaths(m)
-	if m.Static == nil && len(lambdaPaths) == 0 {
+	if !ownsSite && len(routed) == 0 && !ownsContainers {
 		// nothing to route: leave the routers alone
 		res.Routers = current
 		res.After = res.Before
@@ -243,6 +259,14 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 			}
 		}
 		return nil, nil, nil
+	}
+	carryService := func(service string) (map[string]string, map[string]string) {
+		for _, r := range managed {
+			if NormalizeType(r.Type) == "container" && containerService(r) == service {
+				return r.HeadersIn, r.HeadersOut
+			}
+		}
+		return nil, nil
 	}
 
 	var desired []Router
@@ -289,6 +313,15 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 		for _, g := range groups {
 			desired = append(desired, Router{Type: "lambda", Hosts: g.hosts, Paths: g.paths, HeadersIn: in, HeadersOut: out, Config: cfg})
 		}
+	}
+
+	for _, c := range routed {
+		hs := hostsFor(c.RoutePath())
+		if len(hs) == 0 {
+			continue
+		}
+		in, out := carryService(c.Name)
+		desired = append(desired, Router{Type: "container", Hosts: hs, Paths: []string{c.RoutePath()}, HeadersIn: in, HeadersOut: out, Config: map[string]any{"service": c.Name}})
 	}
 
 	res.Routers = append(res.Routers, unmanagedRaw...)

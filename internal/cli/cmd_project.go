@@ -190,7 +190,7 @@ func (a *App) cmdPlan(ctx context.Context, args []string) error {
 
 const maxOrphansListed = 10
 
-var symbols = map[string]string{plan.Create: "+", plan.Update: "~", plan.Delete: "-", plan.Noop: "=", plan.Orphan: "?", plan.Skip: "!"}
+var symbols = map[string]string{plan.Create: "+", plan.Update: "~", plan.Delete: "-", plan.Noop: "=", plan.Orphan: "?", plan.Skip: "!", plan.Missing: "*"}
 
 func (a *App) printChange(ch *plan.Change) {
 	line := fmt.Sprintf("  %s %-10s %s", symbols[ch.Action], ch.Resource, ch.Name)
@@ -232,6 +232,9 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	}
 	s := p.Summary
 	a.printf("%d to create, %d to update, %d to delete, %d unchanged, %d orphans\n", s[plan.Create], s[plan.Update], s[plan.Delete], s[plan.Noop], s[plan.Orphan])
+	if s[plan.Missing] > 0 {
+		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses to start containers without them)\n", s[plan.Missing])
+	}
 	for _, w := range p.Warnings {
 		a.warnf("%s", w)
 	}
@@ -250,7 +253,11 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	p, err := t.Plan(ctx, deploy.PlanOptions{Prune: *pf.prune, SkipRouters: *pf.skipRouters})
+	po := deploy.PlanOptions{Prune: *pf.prune, SkipRouters: *pf.skipRouters}
+	if !a.json {
+		po.Log = a.Stderr
+	}
+	p, err := t.Plan(ctx, po)
 	if err != nil {
 		return err
 	}

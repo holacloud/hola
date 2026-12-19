@@ -5,9 +5,11 @@ package deploy
 
 import (
 	"context"
+	"io"
 	"strings"
 
 	"github.com/holacloud/hola/internal/credentials"
+	"github.com/holacloud/hola/internal/image"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/plan"
 	"github.com/holacloud/hola/internal/platform"
@@ -26,6 +28,10 @@ type Target struct {
 
 // NewClient is how the CLI builds platform clients (tests replace it).
 var NewClient = platform.New
+
+// NewDocker is how the CLI builds and exports container images (tests
+// replace it). log receives the output of docker build/pull (may be nil).
+var NewDocker = func(log io.Writer) image.Docker { return &image.CLI{Log: log} }
 
 // Resolve picks the environment of the manifest and its credentials.
 func Resolve(m *manifest.Manifest, envFlag string) (*Target, error) {
@@ -65,6 +71,8 @@ func (t *Target) CheckIdentity(ctx context.Context) error {
 type PlanOptions struct {
 	Prune       bool
 	SkipRouters bool
+	// Log receives docker output and progress lines (nil: discarded).
+	Log io.Writer
 }
 
 // Plan reads the state and computes the plan.
@@ -73,5 +81,9 @@ func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return plan.Build(t.Client, t.Manifest, st, plan.Options{Env: t.Env, ProjectID: t.ProjectID, Prune: o.Prune, SkipRouters: o.SkipRouters})
+	opts := plan.Options{Env: t.Env, ProjectID: t.ProjectID, Prune: o.Prune, SkipRouters: o.SkipRouters, Docker: NewDocker(o.Log)}
+	if o.Log != nil {
+		opts.Progress = func(s string) { io.WriteString(o.Log, "  .. "+s+"\n") }
+	}
+	return plan.Build(t.Client, t.Manifest, st, opts)
 }

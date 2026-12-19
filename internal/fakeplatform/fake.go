@@ -67,6 +67,10 @@ type Fake struct {
 	// ProjectsAPI enables GET project / PATCH routers with API keys (the
 	// F4 contract). When false they answer 401 like Glue before F4.
 	ProjectsAPI bool
+	// RunAPI enables run's /api with API keys; FailDeploys makes every run
+	// deployment fail.
+	RunAPI      bool
+	FailDeploys bool
 
 	mu        sync.Mutex
 	seq       int
@@ -74,8 +78,12 @@ type Fake struct {
 	Databases []*Database
 	Buckets   []*Bucket
 	Routers   []json.RawMessage
-	Logs      []string // frames
-	logCh     chan struct{}
+	// run: services, registry blobs (by digest) and manifests (repo:ref)
+	RunServices []*RunService
+	Blobs       map[string][]byte
+	Manifests   map[string]storedManifest
+	Logs        []string // frames
+	logCh       chan struct{}
 	// Calls records the mutating requests: "METHOD host path".
 	Calls []string
 }
@@ -86,6 +94,9 @@ func New(projectID string) *Fake {
 		ProjectID:   projectID,
 		Key:         platform.Credentials{APIKey: "key-" + projectID, APISecret: "secret"},
 		ProjectsAPI: true,
+		RunAPI:      true,
+		Blobs:       map[string][]byte{},
+		Manifests:   map[string]storedManifest{},
 		logCh:       make(chan struct{}, 1),
 	}
 	f.Routers = []json.RawMessage{json.RawMessage(`{"type":"","hosts":[{"name":"app-1.` + Domain + `","verified":true,"creation_timestamp":1}],"config":null}`)}
@@ -178,7 +189,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	service, _, _ := strings.Cut(host, ".")
 
-	if r.Header.Get("Api-Key") != f.Key.APIKey || r.Header.Get("Api-Secret") != f.Key.APISecret {
+	key, secret := r.Header.Get("Api-Key"), r.Header.Get("Api-Secret")
+	if u, p, ok := r.BasicAuth(); ok && service == "run" && strings.HasPrefix(r.URL.Path, "/v2/") {
+		key, secret = u, p
+	}
+	if key != f.Key.APIKey || secret != f.Key.APISecret {
 		if service == "projects" {
 			writeJSON(w, 401, map[string]any{"error": map[string]string{"message": "unauthorized", "description": "user is not authenticated"}})
 			return
@@ -204,6 +219,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveProjects(w, r, body)
 	case "instantlogs":
 		f.serveLogs(w, r)
+	case "run":
+		f.serveRun(w, r, body)
 	default:
 		http.NotFound(w, r)
 	}
@@ -505,6 +522,17 @@ func (f *Fake) serveFiles(w http.ResponseWriter, r *http.Request, body []byte) {
 		}
 		return
 	}
+	if id, ok := strings.CutPrefix(p, "/v1/buckets/"); ok && !strings.Contains(id, "/") && r.Method == "DELETE" {
+		for i, b := range f.Buckets {
+			if b.ID == id {
+				f.Buckets = append(f.Buckets[:i], f.Buckets[i+1:]...)
+				writeJSON(w, 200, map[string]any{"id": b.ID, "name": b.Name})
+				return
+			}
+		}
+		boxError(w, 404, "BucketNotFound", "bucket not found")
+		return
+	}
 	m := fileRe.FindStringSubmatch(r.URL.EscapedPath())
 	if m == nil {
 		http.NotFound(w, r)
@@ -595,7 +623,7 @@ func (f *Fake) serveProjects(w http.ResponseWriter, r *http.Request, body []byte
 			var rh routerHosts
 			json.Unmarshal(raw, &rh)
 			switch strings.ToLower(rh.Type) {
-			case "", "lambda", "proxy", "static":
+			case "", "lambda", "proxy", "static", "container":
 			default:
 				boxError(w, 400, "InvalidRouterType", "router type '"+rh.Type+"' is not supported")
 				return

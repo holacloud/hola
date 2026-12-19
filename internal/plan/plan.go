@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/holacloud/hola/internal/image"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/platform"
 )
@@ -20,8 +21,12 @@ const (
 	// Orphan exists in the project but not in the manifest: deleted only
 	// with --prune.
 	Orphan = "orphan"
-	// Skip is a step that was not evaluated (e.g. --skip-routers).
+	// Skip is a step that was not evaluated (e.g. --skip-routers) or that
+	// the platform does not support (schedules).
 	Skip = "skip"
+	// Missing is a secret declared in the manifest without a value on the
+	// platform: `hola secrets set NAME` stores it.
+	Missing = "missing"
 )
 
 // Resources, in deploy order.
@@ -32,6 +37,9 @@ const (
 	ResBucket     = "bucket"
 	ResFile       = "file"
 	ResLambda     = "lambda"
+	ResSecret     = "secret"
+	ResContainer  = "container"
+	ResSchedule   = "schedule"
 	ResRouters    = "routers"
 )
 
@@ -57,6 +65,11 @@ type Plan struct {
 	Warnings  []string          `json:"warnings"`
 
 	ids *IDs
+	// blocked lists the containers that would be deployed without some of
+	// their secrets: Apply refuses.
+	blocked []string
+	opts    Options
+	config  map[string]string
 }
 
 // Options of the plan.
@@ -65,6 +78,11 @@ type Options struct {
 	ProjectID   string
 	Prune       bool
 	SkipRouters bool
+	// Docker builds and exports the images of containers (build, image).
+	Docker image.Docker
+	// Progress receives progress lines of long steps (image uploads,
+	// waiting for deployments); nil to ignore.
+	Progress func(string)
 }
 
 func (p *Plan) add(c *Change) { p.Changes = append(p.Changes, c) }
@@ -94,7 +112,7 @@ func (p *Plan) HasDeletes() bool {
 }
 
 func (p *Plan) summarize() {
-	p.Summary = map[string]int{Create: 0, Update: 0, Delete: 0, Noop: 0, Orphan: 0}
+	p.Summary = map[string]int{Create: 0, Update: 0, Delete: 0, Noop: 0, Orphan: 0, Missing: 0}
 	for _, c := range p.Changes {
 		p.Summary[c.Action]++
 	}
@@ -105,14 +123,19 @@ func (p *Plan) summarize() {
 
 // Build computes the plan. The manifest must be valid.
 func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Plan, error) {
-	p := &Plan{Env: o.Env, ProjectID: o.ProjectID, Endpoint: c.Endpoint, Prune: o.Prune, ids: st.KnownIDs(m)}
+	p := &Plan{Env: o.Env, ProjectID: o.ProjectID, Endpoint: c.Endpoint, Prune: o.Prune, ids: st.KnownIDs(m), opts: o, config: m.Config}
 	p.planDatabases(c, m, st)
 	if err := p.planStatic(c, m, st); err != nil {
 		return nil, err
 	}
+	p.planBuckets(c, m, st)
 	if err := p.planLambdas(c, m, st, o.Env); err != nil {
 		return nil, err
 	}
+	if err := p.planContainers(c, m, st); err != nil {
+		return nil, err
+	}
+	p.planSchedules(m)
 	if err := p.planRouters(c, m, st, o); err != nil {
 		return nil, err
 	}
@@ -122,6 +145,9 @@ func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Pla
 
 // Apply runs the changes in order. done is called after each applied change.
 func (p *Plan) Apply(ctx context.Context, done func(*Change, error)) error {
+	if len(p.blocked) > 0 {
+		return platform.Errorf("missing_secrets", "store them with `hola secrets set <NAME>` (value from stdin or --from-env), then deploy again", "secrets without value on the platform: %s", strings.Join(p.blocked, ", "))
+	}
 	for _, c := range p.Changes {
 		if c.apply == nil || (c.Action != Create && c.Action != Update && c.Action != Delete) {
 			continue
@@ -317,7 +343,7 @@ func (p *Plan) orphan(c *Change) {
 // ---- lambdas ----
 
 func (p *Plan) values(env string) manifest.Values {
-	return manifest.Values{Env: env, DBs: p.ids.DBs, Buckets: p.ids.Buckets}
+	return manifest.Values{Env: env, DBs: p.ids.DBs, Buckets: p.ids.Buckets, Config: p.config}
 }
 
 func (p *Plan) planLambdas(c *platform.Client, m *manifest.Manifest, st *State, env string) error {

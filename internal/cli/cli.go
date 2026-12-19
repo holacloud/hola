@@ -74,6 +74,7 @@ func commands() []command {
 		{"deploy", "apply hola.yaml to an environment", (*App).cmdDeploy},
 		{"logs", "show the logs of the project", (*App).cmdLogs},
 		{"pull", "export the project into hola.yaml and files", (*App).cmdPull},
+		{"secrets", "store, list or delete the secrets of the containers", (*App).cmdSecrets},
 		{"open", "print the URL of the project", (*App).cmdOpen},
 		{"mcp", "run the MCP server for AI agents (stdio)", (*App).cmdMcp},
 		{"docs", "print the guide for AI agents", (*App).cmdDocs},
@@ -155,7 +156,7 @@ func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func exitCode(e *platform.Error) int {
 	switch e.Code {
-	case "usage", "invalid_manifest", "invalid_template", "unknown_env", "manifest_not_found", "file_exists":
+	case "usage", "invalid_manifest", "invalid_template", "unknown_env", "manifest_not_found", "file_exists", "unknown_secret", "no_containers", "missing_secrets":
 		return ExitUsage
 	case "missing_credentials", "unauthenticated", "project_mismatch", "project_required", "forbidden":
 		return ExitAuth

@@ -64,6 +64,12 @@ type Remote struct {
 	BucketID  string
 	Lambdas   []manifest.Lambda
 	Code      map[string]string // lambda name -> templated code
+	Raw       map[string]string // lambda name -> code on the platform
+	Values    manifest.Values   // ids of the project (placeholders)
+
+	Buckets    []string             // buckets other than the static one
+	Containers []manifest.Container // run services of the project
+	Secrets    []string             // names of the secrets of the containers
 }
 
 // Pull reads the project and writes hola.yaml + files under in.Dir.
@@ -84,10 +90,16 @@ func Pull(ctx context.Context, c *platform.Client, in Input) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	buildSections(st, m, in.ProjectID, remote, res)
 
 	// lambda code
 	for _, l := range remote.Lambdas {
-		res.Files = append(res.Files, writeFile(filepath.Join(in.Dir, filepath.FromSlash(l.File)), []byte(remote.Code[l.Name]), in.Force))
+		p := filepath.Join(in.Dir, filepath.FromSlash(l.File))
+		if sameRendered(p, remote, l.Name, in) {
+			res.Files = append(res.Files, FileAction{Path: p, Action: "noop"})
+			continue
+		}
+		res.Files = append(res.Files, writeFile(p, []byte(remote.Code[l.Name]), in.Force))
 	}
 	// static files
 	if remote.Static != nil && remote.BucketID != "" {
@@ -134,8 +146,9 @@ func lambdaExt(lang string) string {
 
 // BuildRemote converts the state into manifest entries.
 func BuildRemote(ctx context.Context, c *platform.Client, st *plan.State, existing *manifest.Manifest, res *Result) (*Remote, error) {
-	r := &Remote{Databases: map[string]manifest.Database{}, Code: map[string]string{}}
+	r := &Remote{Databases: map[string]manifest.Database{}, Code: map[string]string{}, Raw: map[string]string{}}
 	values := manifest.Values{DBs: map[string]string{}, Buckets: map[string]string{}}
+	r.Values = values
 
 	for _, db := range st.Databases {
 		if _, dup := r.Databases[db.Name]; dup {
@@ -209,6 +222,13 @@ func BuildRemote(ctx context.Context, c *platform.Client, st *plan.State, existi
 		}
 	}
 
+	// every bucket (the first of its name) can be a placeholder
+	for _, b := range st.Buckets {
+		if _, ok := values.Buckets[b.Name]; !ok && nameRe.MatchString(b.Name) {
+			values.Buckets[b.Name] = b.ID
+		}
+	}
+
 	files := map[string]string{}
 	for _, l := range existing.Lambdas {
 		files[l.Name] = l.File
@@ -242,6 +262,7 @@ func BuildRemote(ctx context.Context, c *platform.Client, st *plan.State, existi
 		}
 		r.Lambdas = append(r.Lambdas, ml)
 		r.Code[l.Name] = manifest.Unrender(l.Code, values)
+		r.Raw[l.Name] = l.Code
 	}
 	return r, nil
 }
@@ -288,6 +309,9 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 			Static:       r.Static,
 			Lambdas:      r.Lambdas,
 			Databases:    r.Databases,
+			Buckets:      r.Buckets,
+			Secrets:      r.Secrets,
+			Containers:   r.Containers,
 		}
 		data, err := manifest.Marshal(m)
 		if err != nil {
@@ -428,6 +452,54 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 					replaceAt(seq, idx, want)
 				} else {
 					conflict("lambda %s differs (%s %s in the project)", l.Name, l.Method, l.Path)
+				}
+			}
+		}
+	}
+
+	// buckets and secrets: names, appended when missing
+	appendNames := func(key string, names []string) {
+		if len(names) == 0 {
+			return
+		}
+		seq := seqEnsure(root, key)
+		have := map[string]bool{}
+		for _, item := range seq.Content {
+			have[item.Value] = true
+		}
+		for _, n := range names {
+			if !have[n] {
+				appendTo(seq, n)
+			}
+		}
+	}
+	appendNames("buckets", r.Buckets)
+	appendNames("secrets", r.Secrets)
+
+	// containers: the source (build, image, tag) of an existing entry is kept
+	if len(r.Containers) > 0 {
+		seq := seqEnsure(root, "containers")
+		for _, ct := range r.Containers {
+			idx := -1
+			var cur manifest.Container
+			for i, item := range seq.Content {
+				var x manifest.Container
+				if item.Decode(&x) == nil && x.Name == ct.Name {
+					idx, cur = i, x
+					break
+				}
+			}
+			if idx < 0 {
+				appendTo(seq, ct)
+				continue
+			}
+			if !sameContainer(cur, ct) {
+				if in.Force {
+					want := ct
+					want.Build, want.Image, want.Tag = cur.Build, cur.Image, cur.Tag
+					replaceAt(seq, idx, want)
+				} else {
+					conflict("container %s differs (port, cpu, memory, env or path in the project)", ct.Name)
 				}
 			}
 		}

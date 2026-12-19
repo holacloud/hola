@@ -21,6 +21,11 @@ type State struct {
 	Lambdas     []platform.Lambda          // with code for the ones read in full
 	Project     *platform.Project
 	ProjectErr  error
+	// RunServices are the containers of the project (read when the
+	// manifest has containers or secrets, or with Everything).
+	RunServices []platform.RunService
+	RunRead     bool
+	RunErr      error // with Everything: run could not be read
 }
 
 // ReadOptions say how much to read.
@@ -77,6 +82,35 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 			if st.Files[b.ID], err = c.ListFiles(ctx, b.ID, ""); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if m.Declared("buckets") {
+		// files of the orphan buckets: only empty ones are deleted
+		managed := map[string]bool{}
+		for _, name := range m.BucketNames() {
+			managed[firstBucket(st.Buckets, name).ID] = true
+		}
+		for _, b := range st.Buckets {
+			if managed[b.ID] {
+				continue
+			}
+			if st.Files[b.ID], err = c.ListFiles(ctx, b.ID, ""); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if len(m.Containers) > 0 || len(m.Secrets) > 0 || m.Declared("containers") || o.Everything {
+		st.RunServices, err = c.ListRunServices(ctx)
+		switch {
+		case err == nil:
+			st.RunRead = true
+		case o.Everything:
+			st.RunErr, st.RunServices = err, nil
+		default:
+			e := platform.AsError(err)
+			return nil, &platform.Error{Code: e.Code, Message: "can not list the containers (run services): " + e.Message,
+				Hint: "run must accept the project API key through Glue (run.<domain>/api)", Status: e.Status, Service: e.Service, Request: e.Request}
 		}
 	}
 
@@ -143,8 +177,8 @@ func (st *State) KnownIDs(m *manifest.Manifest) *IDs {
 	for name := range m.Databases {
 		ids.DBs[name] = firstDatabase(st.Databases, name).ID
 	}
-	if m.Static != nil {
-		ids.Buckets[m.Static.BucketName()] = firstBucket(st.Buckets, m.Static.BucketName()).ID
+	for _, name := range m.BucketNames() {
+		ids.Buckets[name] = firstBucket(st.Buckets, name).ID
 	}
 	return ids
 }
