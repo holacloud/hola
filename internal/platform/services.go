@@ -1,0 +1,268 @@
+package platform
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+)
+
+// ---- identity (lambdas /me) ----
+
+// Me is the identity the platform sees for the credentials.
+type Me struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	ProjectID string `json:"project_id"`
+	Email     string `json:"email,omitempty"`
+	Nick      string `json:"nick,omitempty"`
+}
+
+// Me returns the identity of the credentials (lambdas GET /me: cheap and
+// authenticated through Glue).
+func (c *Client) Me(ctx context.Context) (*Me, error) {
+	var me Me
+	if _, err := c.Do(ctx, Request{Service: ServiceLambda, Method: http.MethodGet, Path: "/me"}, &me); err != nil {
+		return nil, err
+	}
+	return &me, nil
+}
+
+// ---- lambdas ----
+
+// Lambda as returned by the lambdas API.
+type Lambda struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Code     string `json:"code,omitempty"`
+	Language string `json:"language,omitempty"`
+}
+
+// LambdaInput is the body of create (all fields) and modify (the changed ones).
+type LambdaInput struct {
+	Name     *string `json:"name,omitempty"`
+	Method   *string `json:"method,omitempty"`
+	Path     *string `json:"path,omitempty"`
+	Code     *string `json:"code,omitempty"`
+	Language *string `json:"language,omitempty"`
+}
+
+func (c *Client) ListLambdas(ctx context.Context) ([]Lambda, error) {
+	var out []Lambda
+	_, err := c.Do(ctx, Request{Service: ServiceLambda, Method: http.MethodGet, Path: "/api/v0/lambdas"}, &out)
+	return out, err
+}
+
+func (c *Client) GetLambda(ctx context.Context, id string) (*Lambda, error) {
+	var out Lambda
+	_, err := c.Do(ctx, Request{Service: ServiceLambda, Method: http.MethodGet, Path: "/api/v0/lambdas/" + url.PathEscape(id)}, &out)
+	return &out, err
+}
+
+func (c *Client) CreateLambda(ctx context.Context, in LambdaInput) (*Lambda, error) {
+	var out Lambda
+	_, err := c.Do(ctx, Request{Service: ServiceLambda, Method: http.MethodPost, Path: "/api/v0/lambdas", Body: in}, &out)
+	return &out, err
+}
+
+func (c *Client) ModifyLambda(ctx context.Context, id string, in LambdaInput) (*Lambda, error) {
+	var out Lambda
+	_, err := c.Do(ctx, Request{Service: ServiceLambda, Method: http.MethodPatch, Path: "/api/v0/lambdas/" + url.PathEscape(id), Body: in}, &out)
+	return &out, err
+}
+
+func (c *Client) DeleteLambda(ctx context.Context, id string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceLambda, Method: http.MethodDelete, Path: "/api/v0/lambdas/" + url.PathEscape(id)}, nil)
+	return err
+}
+
+// ---- inceptiondb ----
+
+type Database struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type Collection struct {
+	Name string `json:"name"`
+}
+
+// Index is an inceptiondb index with its options flattened (map: field,
+// sparse; btree: fields, sparse, unique; fts: field; pk: paths).
+type Index struct {
+	Name   string     `json:"name"`
+	Type   string     `json:"type"`
+	Field  string     `json:"field,omitempty"`
+	Fields []string   `json:"fields,omitempty"`
+	Sparse bool       `json:"sparse,omitempty"`
+	Unique bool       `json:"unique,omitempty"`
+	Paths  [][]string `json:"paths,omitempty"`
+}
+
+func (c *Client) ListDatabases(ctx context.Context) ([]Database, error) {
+	var out []Database
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodGet, Path: "/v1/databases"}, &out)
+	return out, err
+}
+
+func (c *Client) CreateDatabase(ctx context.Context, name string) (*Database, error) {
+	var out Database
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: "/v1/databases", Body: map[string]string{"name": name}}, &out)
+	return &out, err
+}
+
+func (c *Client) DeleteDatabase(ctx context.Context, id string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodDelete, Path: "/v1/databases/" + url.PathEscape(id)}, nil)
+	return err
+}
+
+func dbPath(db string) string { return "/v1/databases/" + url.PathEscape(db) + "/collections" }
+
+func (c *Client) ListCollections(ctx context.Context, db string) ([]Collection, error) {
+	var out []Collection
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodGet, Path: dbPath(db)}, &out)
+	return out, err
+}
+
+func (c *Client) CreateCollection(ctx context.Context, db, name string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db), Body: map[string]string{"name": name}}, nil)
+	return err
+}
+
+func (c *Client) DropCollection(ctx context.Context, db, name string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db) + "/" + url.PathEscape(name) + ":dropCollection"}, nil)
+	return err
+}
+
+func (c *Client) ListIndexes(ctx context.Context, db, collection string) ([]Index, error) {
+	var out []Index
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db) + "/" + url.PathEscape(collection) + ":listIndexes"}, &out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, err
+}
+
+// CreateIndex sends only the options of the index type.
+func (c *Client) CreateIndex(ctx context.Context, db, collection string, ix Index) error {
+	body := map[string]any{"name": ix.Name, "type": ix.Type}
+	switch ix.Type {
+	case "map":
+		body["field"] = ix.Field
+		body["sparse"] = ix.Sparse
+	case "btree":
+		body["fields"] = ix.Fields
+		body["sparse"] = ix.Sparse
+		body["unique"] = ix.Unique
+	case "fts":
+		body["field"] = ix.Field
+	case "pk":
+		body["paths"] = ix.Paths
+	}
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db) + "/" + url.PathEscape(collection) + ":createIndex", Body: body}, nil)
+	return err
+}
+
+func (c *Client) DropIndex(ctx context.Context, db, collection, name string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db) + "/" + url.PathEscape(collection) + ":dropIndex", Body: map[string]string{"name": name}}, nil)
+	return err
+}
+
+// ---- files ----
+
+type Bucket struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type File struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	HashSha256 string `json:"hash_sha256"`
+	MimeType   string `json:"mime_type"`
+	Status     string `json:"status"`
+}
+
+func (c *Client) ListBuckets(ctx context.Context) ([]Bucket, error) {
+	var out []Bucket
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodGet, Path: "/v1/buckets"}, &out)
+	return out, err
+}
+
+func (c *Client) CreateBucket(ctx context.Context, name string) (*Bucket, error) {
+	var out Bucket
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodPost, Path: "/v1/buckets", Body: map[string]string{"name": name}}, &out)
+	return &out, err
+}
+
+func (c *Client) ListFiles(ctx context.Context, bucket string) ([]File, error) {
+	var out []File
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodGet, Path: "/v1/buckets/" + url.PathEscape(bucket) + "/list/"}, &out)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, err
+}
+
+func filePath(bucket, name string) string {
+	return "/v1/buckets/" + url.PathEscape(bucket) + "/files/" + PathEscape(name)
+}
+
+func (c *Client) PutFile(ctx context.Context, bucket, name, contentType string, data []byte) error {
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodPut, Path: filePath(bucket, name), Body: data, ContentType: contentType}, nil)
+	return err
+}
+
+func (c *Client) DeleteFile(ctx context.Context, bucket, name string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceFiles, Method: http.MethodDelete, Path: filePath(bucket, name)}, nil)
+	return err
+}
+
+func (c *Client) GetFile(ctx context.Context, bucket, name string) ([]byte, error) {
+	_, body, err := c.DoRaw(ctx, Request{Service: ServiceFiles, Method: http.MethodGet, Path: filePath(bucket, name)})
+	return body, err
+}
+
+// ---- projects ----
+
+// Project keeps the routers as raw JSON so that routers the CLI does not
+// manage are sent back untouched.
+type Project struct {
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Routers []json.RawMessage `json:"routers"`
+}
+
+func (c *Client) GetProject(ctx context.Context, id string) (*Project, error) {
+	var out Project
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodGet, Path: "/v0/projects/" + url.PathEscape(id)}, &out)
+	return &out, err
+}
+
+func (c *Client) PatchRouters(ctx context.Context, id string, routers []json.RawMessage) (*Project, error) {
+	if routers == nil {
+		routers = []json.RawMessage{}
+	}
+	var out Project
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodPatch, Path: "/v0/projects/" + url.PathEscape(id) + "/routers", Body: map[string]any{"routers": routers}}, &out)
+	return &out, err
+}
+
+// ---- instantlogs ----
+
+// LoggerID is the id of the project logger.
+func LoggerID(projectID string) string { return "logger-project-" + projectID }
+
+// FilterLogs opens GET /v1/loggers/{id}/filter (lines matching every regex;
+// follow keeps the stream open).
+func (c *Client) FilterLogs(ctx context.Context, projectID string, regex []string, follow bool) (io.ReadCloser, error) {
+	q := url.Values{}
+	for _, r := range regex {
+		q.Add("regex", r)
+	}
+	if follow {
+		q.Set("follow", "1")
+	}
+	return c.Open(ctx, Request{Service: ServiceLogs, Method: http.MethodGet, Path: "/v1/loggers/" + url.PathEscape(LoggerID(projectID)) + "/filter", Query: q})
+}
