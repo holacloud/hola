@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/holacloud/hola/internal/credentials"
 	"github.com/holacloud/hola/internal/deploy"
@@ -61,6 +62,8 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 	if *projectID == "" {
 		ep := platform.ResolveEndpoint(*domain)
 		if creds, _, err := credentials.Resolve(ep.Domain, ""); err == nil {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
 			if me, err := deploy.NewClient(ep, creds).Me(ctx); err == nil && me.ProjectID != "" {
 				*projectID = me.ProjectID
 				note = "   # project of the API key"

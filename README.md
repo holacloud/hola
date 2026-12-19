@@ -1,0 +1,271 @@
+# hola: proyectos de hola.cloud como código
+
+`hola` es la CLI de [hola.cloud](https://hola.cloud). Describe un proyecto en
+un fichero `hola.yaml` (bases de datos, web estática, lambdas) y lo despliega
+en un entorno de forma **determinista e idempotente**: el segundo `hola deploy`
+no cambia nada.
+
+Está pensada tanto para personas como para **agentes de IA**: `--json` en todos
+los comandos, errores JSON `{code, message, hint}`, códigos de salida estables
+y ninguna pregunta interactiva salvo en un terminal y sin `--yes`.
+
+```sh
+hola init                 # escribe un hola.yaml mínimo
+hola login                # guarda la API key del proyecto
+hola plan                 # qué cambiaría
+hola deploy               # aplica hola.yaml
+hola open                 # URL del proyecto
+hola logs -f              # logs del proyecto en directo
+```
+
+## Instalación
+
+Con Go 1.26 o posterior (cuando el repositorio esté publicado):
+
+```sh
+go install github.com/holacloud/hola/cmd/hola@latest
+```
+
+Desde el código:
+
+```sh
+git clone <repo> hola && cd hola
+go build -o hola ./cmd/hola          # o: go install ./cmd/hola
+./hola version
+```
+
+Versión en el binario: `go build -ldflags "-X github.com/holacloud/hola/internal/cli.Version=v0.1.0" ./cmd/hola`.
+
+## Primeros pasos
+
+1. Crea un proyecto en la consola y una **API key del proyecto**
+   (consola > proyecto > API keys).
+2. En el directorio del proyecto:
+
+   ```sh
+   hola init --project mi-web          # usa el proyecto de la key si ya hay una
+   hola login --api-key <key> --api-secret-stdin <<<"<secret>"
+   ```
+
+3. Edita `hola.yaml`, comprueba y despliega:
+
+   ```sh
+   hola validate
+   hola plan
+   hola deploy
+   ```
+
+## El manifiesto `hola.yaml`
+
+```yaml
+project: secuenciador                 # nombre lógico (obligatorio)
+
+environments:                         # al menos uno
+  staging: { project_id: project-..., domain: fulldump.net }
+  prod:    { project_id: project-... }  # domain por defecto: hola.cloud
+
+static:                               # web estática servida desde un bucket
+  dir: public/                        # directorio local (obligatorio)
+  path: /                             # ruta donde se sirve (por defecto /)
+  spa: false                          # true: rutas desconocidas -> index
+  bucket: site                        # nombre del bucket (se crea si falta; por defecto site)
+  index: index.html                   # documento índice (por defecto index.html)
+
+lambdas:
+  - { name: save, method: POST, path: /api/patterns, file: api/save.js }
+  - { name: load, method: GET, path: "/api/patterns/{id}", file: api/load.js }
+  # language: javascript (por defecto) | static-html | static-css | static-js
+
+databases:
+  main:                               # nombre de la base de datos
+    collections:
+      patterns:
+        indexes:
+          - { name: by-id, field: id, type: map }       # map (por defecto) | fts: field
+          - { name: by-date, type: btree, fields: [created_at], unique: false, sparse: false }
+```
+
+Notas:
+
+- Las rutas con `{...}` dentro de un mapa en línea (`{ ... }`) van entre
+  comillas: `path: "/api/patterns/{id}"` (sintaxis de YAML).
+- Las rutas relativas (`file`, `static.dir`) parten del directorio de `hola.yaml`.
+- **Claves desconocidas**: en el primer nivel son un *aviso* (para que los
+  manifiestos con secciones futuras, como `containers`, `schedules` o
+  `secrets`, sigan funcionando); dentro de una sección conocida son un *error*
+  con el número de línea (erratas como `methd`).
+- Los recursos se identifican por nombre: base de datos por su clave, colección,
+  índice, bucket por `static.bucket` y lambda por `name`.
+
+### Plantillas en el código de las lambdas
+
+Al desplegar, el código de cada lambda se rellena con los ids del entorno:
+
+| Marcador          | Valor                                          |
+|-------------------|------------------------------------------------|
+| `${db.<nombre>}`  | id de la base de datos `<nombre>` en el entorno |
+| `${bucket.<nombre>}` | id del bucket `<nombre>` (`static.bucket`)  |
+| `${env}`          | nombre del entorno                             |
+
+```js
+var DB = "${db.main}";
+hola.fetch("inceptiondb", "/v1/databases/" + DB + "/collections/patterns:insert", {...});
+```
+
+Solo esos espacios de nombres son marcadores: los *template literals* de
+JavaScript (`` `${nombre}` ``) no se tocan. Un nombre desconocido
+(`${db.otra}`) es un error de `hola validate`. Para escribir el texto literal
+`${db.main}` usa `$${db.main}`.
+
+### Entorno por defecto
+
+`--env <nombre>`, si no `HOLA_ENV`, y si el manifiesto solo tiene un entorno,
+ese.
+
+## Comandos
+
+Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
+`hola.yaml`). `hola <comando> -h` lista las flags de cada comando.
+
+| Comando | Qué hace |
+|---|---|
+| `hola init [--project n] [--env prod] [--project-id id] [--domain d] [--force]` | Escribe un `hola.yaml` mínimo. Sin `--project-id` usa el proyecto de la API key guardada (si la hay). No sobrescribe sin `--force`. |
+| `hola validate` | Comprueba el manifiesto, los ficheros y los marcadores. `{"valid","errors","warnings"}` con `--json`. |
+| `hola login [--domain d] [--api-key k] [--api-secret-stdin]` | Comprueba la key (`GET lambda.<dominio>/me`) y la guarda en `~/.config/hola/credentials.json` (permisos 0600) por dominio y proyecto. Sin flags la pide si hay terminal. |
+| `hola logout [--domain d] [--project-id id]` | Borra las keys guardadas. |
+| `hola whoami` | Proyecto y tipo de credencial que ve la plataforma; avisa (salida 3) si la key no es del proyecto del entorno. |
+| `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
+| `hola deploy [--prune] [--yes] [--skip-routers]` | Aplica el plan. Idempotente. |
+| `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-project-<project_id>`). `--json` da un evento JSON por línea. |
+| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, y la web estática (configuración y ficheros) a `hola.yaml`. |
+| `hola open` | Imprime la URL del proyecto (primer host verificado). |
+| `hola version` | Versión. |
+
+### `plan` y `deploy`
+
+Orden de aplicación: bases de datos → colecciones → índices → bucket →
+ficheros estáticos → lambdas → routers.
+
+- **Bases de datos, colecciones, índices**: se crean si faltan. Un índice que
+  cambia de definición se borra y se vuelve a crear.
+- **Ficheros estáticos**: solo se suben los que cambian (tamaño + SHA-256 que
+  devuelve el listado del bucket). El tipo de contenido sale de la extensión.
+  Los ficheros que empiezan por `.` (salvo `.well-known`) no se publican.
+- **Lambdas**: se crean o se actualizan por nombre (`PATCH` solo de los campos
+  que cambian: método, ruta, lenguaje, código ya rellenado).
+- **Routers**: los routers de tipo `lambda` y `static` son de `hola`; se
+  sustituyen por:
+  - un router `static` en `static.path` con `{"bucket","root":"","index","spa"}`;
+  - routers `lambda` en los prefijos literales de las rutas de las lambdas
+    (`/api/patterns/{id}` → `/api/patterns`, `/whoami` → `/whoami`; Glue
+    compara los prefijos sin barra final y por segmentos). Sin web estática,
+    un único router `lambda` en `/`.
+
+  Se usan **todos los hosts verificados** del proyecto, salvo donde un router
+  que no es de `hola` (p. ej. `proxy`) ya sirve la misma ruta. Los routers que
+  no son de `hola` se conservan tal cual. Los dominios propios se añaden y
+  verifican en la consola.
+- **Huérfanos** (`orphan`): recursos del proyecto que no están en el
+  manifiesto (bases de datos, colecciones e índices de las bases gestionadas,
+  ficheros del bucket, lambdas). Solo se borran con `--prune`. Sin terminal,
+  borrar exige además `--yes`. Los buckets que no son `static.bucket` no se
+  tocan nunca.
+- La API key **debe ser del proyecto del entorno** (`project_mismatch` si no):
+  así una key equivocada nunca despliega en otro proyecto.
+- En un terminal y sin `--yes`, `deploy` pide confirmación si hay cambios.
+
+Si Glue no acepta la API key en la API de proyectos (instalaciones anteriores a
+las rutas F4), `plan`/`deploy` fallan con `routers_unavailable`; con
+`--skip-routers` se despliega todo lo demás sin tocar los routers.
+
+### `pull`
+
+- Sustituye los ids por marcadores (`${db.main}`, `${bucket.site}`), así que
+  el código exportado se puede volver a desplegar en otro entorno.
+- Si ya hay un `hola.yaml`, **añade** lo que falta (conservando comentarios y
+  orden); lo que difiere se informa como conflicto y solo se sobrescribe con
+  `--force`. Nunca sobrescribe ficheros locales sin `--force` (sale con 1 si hay
+  conflictos).
+- Sin `hola.yaml`, el entorno se llama `--env`/`HOLA_ENV` o `prod`, y el
+  proyecto es el de la API key.
+
+## Variables de entorno
+
+| Variable | Uso |
+|---|---|
+| `HOLA_API_KEY`, `HOLA_API_SECRET` | API key del proyecto; tienen prioridad sobre `credentials.json`. |
+| `HOLA_ENV` | Entorno por defecto. |
+| `HOLA_DOMAIN` | Dominio de la plataforma (sustituye al del manifiesto; para pruebas locales). |
+| `HOLA_PLATFORM_SCHEME` | `https` (por defecto) o `http`. |
+| `HOLA_PLATFORM_PORT` | Puerto de Glue (por defecto, ninguno). |
+| `HOLA_CONFIG_DIR` | Directorio de configuración (por defecto `$XDG_CONFIG_HOME/hola` o `~/.config/hola`). |
+
+Los servicios se llaman a través de Glue en `<servicio>.<dominio>`:
+`projects`, `lambda`, `inceptiondb`, `files` e `instantlogs`, con las cabeceras
+`Api-Key`/`Api-Secret`.
+
+Plataforma local (scripts de `e2e/`):
+
+```sh
+export HOLA_DOMAIN=localhost HOLA_PLATFORM_SCHEME=http HOLA_PLATFORM_PORT=19000
+```
+
+## Ejemplos
+
+En [`examples/`](examples):
+
+- [`secuenciador`](examples/secuenciador): página estática, dos lambdas
+  (`POST /api/patterns`, `GET /api/patterns/{id}`) y una base de datos con un
+  índice. Las lambdas reciben el id de la base de datos con `${db.main}`.
+- [`calculadora`](examples/calculadora): página estática y una lambda
+  (`POST /api/calc`).
+
+```sh
+cd examples/secuenciador
+# pon el project_id de tu proyecto en hola.yaml
+hola deploy --env staging
+hola open --env staging
+```
+
+## Uso por agentes de IA
+
+- Usa siempre `--json`: un único documento JSON en stdout por comando (`logs`:
+  un evento JSON por línea).
+- Errores: `{"code", "message", "hint"}` en stdout con `--json` (en stderr sin
+  `--json`), más `status`, `service` y `request` si vienen de la plataforma.
+  `deploy --json` que falla a mitad devuelve `{"ok": false, "applied": [...],
+  "error": {...}}`.
+- Códigos de salida:
+
+  | Código | Significado |
+  |---|---|
+  | 0 | bien |
+  | 1 | error de la plataforma o inesperado (`routers_unavailable`, conflictos de `pull`...) |
+  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`) |
+  | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`) |
+  | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`) |
+  | 5 | la plataforma no responde (`network_error`, `dns_error`) |
+  | 10 | `plan --exit-code` con cambios pendientes |
+
+- Flujo recomendado: `hola validate --json` → `hola plan --json` (revisa
+  `changes[].action`, `summary`, `warnings`) → `hola deploy --json` →
+  `hola plan --exit-code` debe salir con 0.
+- Sin terminal no hay preguntas: `deploy` aplica directamente y solo exige
+  `--yes` si el plan borra algo.
+- Las credenciales por variables de entorno (`HOLA_API_KEY`/`HOLA_API_SECRET`)
+  no tocan disco.
+
+## Desarrollo
+
+```sh
+go vet ./...
+go test ./...
+$(go env GOROOT)/bin/gofmt -l .
+```
+
+Paquetes: `cmd/hola` (main), `internal/cli` (comandos y salida),
+`internal/manifest` (hola.yaml, validación, plantillas), `internal/platform`
+(clientes de los servicios y errores), `internal/plan` (estado, diff y
+routers), `internal/deploy` (entorno, credenciales y comprobación de
+identidad), `internal/pull`, `internal/credentials` e
+`internal/fakeplatform` (plataforma en memoria para los tests).
