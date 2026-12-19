@@ -308,7 +308,7 @@ func TestSectionsPrune(t *testing.T) {
 	}
 	out, _, _ = e.run("plan", "--prune", "--json")
 	ch = changesOf(t, out)
-	if ch["bucket old-full"] != "orphan" || ch["container legacy"] != "" || ch["container api"] != "noop" {
+	if ch["bucket old-full"] != "orphan" || !strings.Contains(out, `"no_prune": true`) || ch["container legacy"] != "" || ch["container api"] != "noop" {
 		t.Fatalf("after prune: %s", out)
 	}
 	if p := decode(t, out); p["summary"].(map[string]any)["delete"] != 0.0 {

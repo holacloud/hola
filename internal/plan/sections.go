@@ -66,7 +66,7 @@ func (p *Plan) planBuckets(c *platform.Client, m *manifest.Manifest, st *State) 
 		id := b.ID
 		if n := len(st.Files[id]); n > 0 {
 			// never deleted, not even with --prune
-			p.add(&Change{Resource: ResBucket, Name: b.Name, Action: Orphan, Detail: fmt.Sprintf("%s has %d files: hola only deletes empty buckets (empty it in the console)", id, n)})
+			p.add(&Change{Resource: ResBucket, Name: b.Name, Action: Orphan, NoPrune: true, Detail: fmt.Sprintf("%s has %d files: hola only deletes empty buckets (empty it in the console)", id, n)})
 			continue
 		}
 		p.orphan(&Change{Resource: ResBucket, Name: b.Name, Detail: id + " (empty)", apply: func(ctx context.Context) error {

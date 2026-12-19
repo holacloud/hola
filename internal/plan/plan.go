@@ -49,6 +49,9 @@ type Change struct {
 	Name     string `json:"name"`
 	Action   string `json:"action"`
 	Detail   string `json:"detail,omitempty"`
+	// NoPrune marks an orphan that --prune never deletes (a bucket with
+	// files).
+	NoPrune bool `json:"no_prune,omitempty"`
 
 	apply func(ctx context.Context) error
 }

@@ -197,7 +197,7 @@ func (a *App) printChange(ch *plan.Change) {
 	if ch.Detail != "" {
 		line += "  (" + ch.Detail + ")"
 	}
-	if ch.Action == plan.Orphan {
+	if ch.Action == plan.Orphan && !ch.NoPrune {
 		line += "  not in the manifest: --prune deletes it"
 	}
 	a.printf("%s\n", line)
