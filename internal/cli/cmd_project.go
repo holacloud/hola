@@ -34,6 +34,12 @@ environments:
 #   main:
 #     collections:
 #       items: { indexes: [ { name: by-id, field: id, type: map } ] }
+
+# buckets: [uploads]
+# config: { GREETING: hola }            # not secret: container env and ${config.GREETING}
+# secrets: [API_TOKEN]                  # names only: hola secrets set API_TOKEN
+# containers:
+#   - { name: api, build: svc/, path: /svc, port: 8080 }
 `
 
 func (a *App) cmdInit(ctx context.Context, args []string) error {

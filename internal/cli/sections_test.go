@@ -506,3 +506,34 @@ func TestMCPSections(t *testing.T) {
 	writeManifest(t, m.dir, y+"containers:\n  - { name: api, build: "+outside+" }\n")
 	m.mustFail("hola_plan", nil, "path_outside_root")
 }
+
+func TestExampleTablon(t *testing.T) {
+	e, fd := setupSections(t)
+	copyDir(t, examplesDir(t, "tablon"), e.dir)
+	os.Remove(filepath.Join(e.dir, "svc"))
+	writeManifest(t, e.dir, strings.Replace(readFile(t, filepath.Join(e.dir, "hola.yaml")), "project-00000000-0000-0000-0000-000000000000", projectID, 1))
+	if out, _, code := e.run("validate", "--json"); code != 0 {
+		t.Fatalf("validate: %s", out)
+	}
+	if _, s, code := e.runStdin("admin-token", "secrets", "set", "ADMIN_TOKEN"); code != 0 {
+		t.Fatal(s)
+	}
+	if out, s, code := e.run("deploy", "--json"); code != 0 {
+		t.Fatalf("deploy: %s %s", out, s)
+	}
+	svc := e.fake.RunServiceByName("tablon-notas")
+	env := svc.Desired["env"].(map[string]any)
+	if env["TITULO"] != "Tablón del equipo" || env["MAX_NOTAS"] != "50" || env["LOG_PREFIX"] != "notas: " || len(fd.Exports) != 1 {
+		t.Fatalf("container: %v", svc.Desired)
+	}
+	var info string
+	for _, l := range e.fake.Lambdas {
+		info = l.Code
+	}
+	if !strings.Contains(info, `titulo: "Tablón del equipo"`) || !strings.Contains(info, `entorno: "prod"`) || strings.Contains(info, "${") {
+		t.Fatalf("lambda: %s", info)
+	}
+	if _, _, code := e.run("plan", "--exit-code"); code != 0 {
+		t.Fatalf("second plan: %d", code)
+	}
+}

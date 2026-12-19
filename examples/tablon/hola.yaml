@@ -1,0 +1,34 @@
+# Tablón: web estática + 1 lambda + 1 contenedor, con buckets, config y secretos.
+project: tablon
+
+environments:
+  prod: { project_id: project-00000000-0000-0000-0000-000000000000 }
+
+static: { dir: public/, bucket: tablon }
+
+# buckets además del de la web (se crean; hola deploy --prune solo borra los vacíos)
+buckets: [tablon-adjuntos]
+
+# configuración no secreta, versionada en git: variables de entorno de los
+# contenedores y ${config.CLAVE} en el código de las lambdas
+config:
+  TITULO: Tablón del equipo
+  MAX_NOTAS: "50"
+
+# solo los nombres: los valores se guardan con `hola secrets set ADMIN_TOKEN`
+secrets: [ADMIN_TOKEN]
+
+lambdas:
+  - { name: tablon-info, method: GET, path: /api/info, file: api/info.js }
+
+containers:
+  - name: tablon-notas
+    build: notas/            # docker build de este directorio
+    path: /notas             # router container de Glue
+    memory: 64Mi
+    cpu: 0.25
+    env: { LOG_PREFIX: "notas: " }
+
+# schedules: se validan pero aún no se despliegan (la plataforma no tiene cron)
+# schedules:
+#   - { name: limpieza, cron: "0 4 * * *", http: /notas/limpiar }

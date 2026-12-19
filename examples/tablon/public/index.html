@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tablón</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  li { padding: .25rem 0; border-bottom: 1px solid #ddd; list-style: none; }
+  form { display: flex; gap: .5rem; } input { flex: 1; }
+</style>
+</head>
+<body>
+<h1 id="titulo">Tablón</h1>
+<form id="f"><input id="t" placeholder="Escribe una nota" maxlength="200" required><button>Añadir</button></form>
+<ul id="notas"></ul>
+<script>
+async function cargar() {
+  const info = await (await fetch("/api/info")).json();
+  document.getElementById("titulo").textContent = info.titulo;
+  const r = await (await fetch("/notas")).json();
+  const ul = document.getElementById("notas");
+  ul.replaceChildren(...r.notas.map(n => Object.assign(document.createElement("li"), { textContent: n.texto })));
+}
+document.getElementById("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const t = document.getElementById("t");
+  await fetch("/notas", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ texto: t.value }) });
+  t.value = "";
+  cargar();
+});
+cargar();
+</script>
+</body>
+</html>

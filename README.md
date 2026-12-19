@@ -1,7 +1,8 @@
 # hola: proyectos de hola.cloud como código
 
 `hola` es la CLI de [hola.cloud](https://hola.cloud). Describe un proyecto en
-un fichero `hola.yaml` (bases de datos, web estática, lambdas) y lo despliega
+un fichero `hola.yaml` (bases de datos, web estática, lambdas, buckets,
+configuración, secretos y contenedores) y lo despliega
 en un entorno de forma **determinista e idempotente**: el segundo `hola deploy`
 no cambia nada.
 
@@ -83,6 +84,28 @@ databases:
         indexes:
           - { name: by-id, field: id, type: map }       # map (por defecto) | fts: field
           - { name: by-date, type: btree, fields: [created_at], unique: false, sparse: false }
+
+buckets: [uploads]                    # buckets además del de static (ver abajo)
+
+config:                               # configuración NO secreta, versionada en git
+  GREETING: hola
+  MODE: prod
+
+secrets: [API_TOKEN]                  # solo nombres: hola secrets set API_TOKEN
+
+containers:                           # servicios de run (Docker)
+  - name: api                         # repositorio <project-id>/api en el registry de run
+    build: svc/                       # docker build de este directorio...
+    # image: nginx:1.27               # ...o una imagen de Docker...
+    # tag: v3                         # ...o un tag ya subido al registry del proyecto
+    port: 8080                        # puerto interno (por defecto 8080)
+    path: /svc                        # router container de Glue (opcional)
+    env: { MODE: dev }                # se suma a config (y lo sustituye)
+    cpu: 0.5                          # por defecto 0.5
+    memory: 512Mi                     # por defecto 512Mi (Ki/Mi/Gi, K/M/G o bytes)
+
+schedules:                            # SOLO se validan (la plataforma no tiene cron)
+  - { name: nightly, cron: "0 3 * * *", call: "lambda:save" }   # o http: /ruta
 ```
 
 Notas:
@@ -91,11 +114,108 @@ Notas:
   comillas: `path: "/api/patterns/{id}"` (sintaxis de YAML).
 - Las rutas relativas (`file`, `static.dir`) parten del directorio de `hola.yaml`.
 - **Claves desconocidas**: en el primer nivel son un *aviso* (para que los
-  manifiestos con secciones futuras, como `containers`, `schedules` o
-  `secrets`, sigan funcionando); dentro de una sección conocida son un *error*
-  con el número de línea (erratas como `methd`).
+  manifiestos con secciones futuras sigan funcionando con una CLI anterior);
+  dentro de una sección conocida son un *error* con el número de línea
+  (erratas como `methd`). Los errores de validación de `buckets`, `config`,
+  `secrets`, `containers` y `schedules` también llevan el número de línea.
 - Los recursos se identifican por nombre: base de datos por su clave, colección,
-  índice, bucket por `static.bucket` y lambda por `name`.
+  índice, bucket por `static.bucket` o `buckets`, lambda por `name` y
+  contenedor por `name` (servicio de run `<project-id>/<name>`).
+
+### Buckets
+
+`buckets: [uploads, ...]` crea buckets de files además del de `static`
+(`${bucket.uploads}` da su id en el código de las lambdas). Con la clave
+`buckets` presente (aunque sea `buckets: []`), los demás buckets del proyecto
+son huérfanos; **`--prune` solo borra los vacíos**: un bucket con ficheros
+sigue como huérfano (`no_prune: true` en el plan) y hay que vaciarlo en la
+consola (files no borra los ficheros de un bucket borrado y un bucket con
+ficheros son datos). Sin la clave `buckets`, los buckets que no son de
+`static` no se tocan, como antes.
+
+### Configuración y secretos
+
+- `config: {CLAVE: valor}` son valores **no secretos**, versionados en git.
+  Llegan a cada contenedor como variables de entorno (el `env` del contenedor
+  las sustituye) y a las lambdas con el marcador `${config.CLAVE}` (las
+  lambdas no tienen variables de entorno: el valor se escribe en el código al
+  desplegar, así que nunca debe ser secreto).
+- `secrets: [NOMBRE]` declara **solo los nombres**. Los valores nunca están en
+  `hola.yaml`, en el plan ni en ninguna salida: se guardan en la plataforma
+  con
+
+  ```sh
+  hola secrets set API_TOKEN                 # valor por stdin (sin eco en un terminal)
+  printf %s "$TOKEN" | hola secrets set API_TOKEN
+  hola secrets set API_TOKEN --from-env TOKEN
+  hola secrets list                          # presente/falta por contenedor
+  hola secrets unset API_TOKEN
+  ```
+
+  run los guarda **por contenedor** (servicio) y los inyecta como variables
+  de entorno en el siguiente despliegue; `hola secrets set` los guarda en
+  todos los contenedores del manifiesto (creando el servicio vacío si aún no
+  existe). El plan muestra cada secreto como `noop` (*present*) o `missing`;
+  `hola deploy` **se niega** a desplegar un contenedor al que le falta un
+  secreto (`missing_secrets`, sale con 2) sin cambiar nada. Un cambio de
+  secretos hace que el plan redespliegue el contenedor (`secrets changed`).
+  Los secretos de un contenedor que no están en `secrets:` son huérfanos
+  (`--prune` los borra).
+- **Limitación de la plataforma**: las lambdas no tienen variables de entorno
+  ni secretos (su modelo es `name`, `language`, `code`, `method`, `path`).
+  `config` llega a las lambdas como marcadores; los secretos son solo para
+  contenedores. Nombres válidos: letras, dígitos y `_`; `HOLA_*` está
+  reservado (run lo pone); un nombre no puede estar en `config`/`env` y en
+  `secrets` a la vez (run lo rechaza).
+
+### Contenedores
+
+Cada contenedor es un servicio de run, el repositorio `<project-id>/<name>`
+de su registry. Su imagen sale de **una** de:
+
+- `build: dir/`: `docker build` local del directorio (con su `Dockerfile`).
+  El tag es `build-<hash>` del contexto (ficheros no excluidos por
+  `.dockerignore`, sin `.git`), así que sin cambios no hay build ni subida.
+- `image: ref`: una imagen de Docker (`docker pull` si no está en local). El
+  tag es `img-<hash de la referencia>`: un tag mutable (`latest`) que cambia
+  de contenido **no** se detecta; usa versiones o digests.
+- `tag: v3`: un tag ya subido al registry del proyecto (sin Docker): sirve
+  para volver a una versión anterior y es lo que escribe `hola pull`.
+
+Al desplegar, `hola` guarda la configuración (`port`, `cpu`, `memory`, `env`
+= `config` + `env`; los demás campos de run, como volúmenes o ficheros, se
+conservan), y si el tag cambia **sube la imagen sin `docker push` ni `docker
+login`**: `docker save` (formato OCI, Docker 25 o posterior) y subida de las
+capas que falten y del manifiesto a `run.<dominio>/v2` con la API key del
+proyecto (HTTP Basic a través de Glue). run despliega con cada manifiesto
+subido. Si solo cambia la configuración o los secretos, `hola` pide un
+redespliegue (`/api/service/deploy`). Después espera a que el despliegue
+esté `running` (o falla con `deploy_failed`; `hola logs --source run` muestra
+la salida del contenedor). Con snap Docker el directorio de `build` debe
+estar bajo `$HOME`. `HOLA_DOCKER` cambia el binario de Docker.
+
+Con `path`, el contenedor se sirve en esa ruta con un router `container` de
+Glue (`{"type":"container","paths":[path],"config":{"service":name}}`; run
+elige el servicio por `X-Holacloud-Service`). Sin `path` no se enruta (p. ej.
+un *worker*). Las rutas no pueden coincidir con la de `static` ni con las de
+las lambdas.
+
+Huérfanos: con la clave `containers` presente (aunque sea `[]`), los demás
+servicios de run del proyecto son huérfanos. **run no tiene API para borrar
+servicios**: `--prune` los **detiene** (`stop`: sin contenedores ni rutas,
+con sus imágenes y configuración) y un servicio detenido deja de aparecer.
+Un contenedor del manifiesto detenido se reanuda en el siguiente deploy.
+
+### Schedules (solo validación)
+
+`schedules: [{name, cron, call: lambda:<nombre> | http: <ruta>}]` se valida
+(cron de 5 campos o `@daily`..., la lambda debe existir) pero **no se
+despliega**: el servicio `scheduler` de hola.cloud es una cola de tareas con
+*leases* (`POST /schedulers/{id}/tasks` con `delay`/`future`, que un worker
+reserva con `reserve`); no tiene tareas recurrentes (cron está en su
+ROADMAP) ni ejecuta llamadas HTTP o lambdas por sí mismo. Sí acepta la
+identidad del proyecto a través de Glue (`X-Hola-Identity`, API keys de
+proyecto). El plan muestra cada schedule como `skip`.
 
 ### Plantillas en el código de las lambdas
 
@@ -104,8 +224,9 @@ Al desplegar, el código de cada lambda se rellena con los ids del entorno:
 | Marcador          | Valor                                          |
 |-------------------|------------------------------------------------|
 | `${db.<nombre>}`  | id de la base de datos `<nombre>` en el entorno |
-| `${bucket.<nombre>}` | id del bucket `<nombre>` (`static.bucket`)  |
+| `${bucket.<nombre>}` | id del bucket `<nombre>` (`static.bucket` o `buckets`) |
 | `${env}`          | nombre del entorno                             |
+| `${config.<CLAVE>}` | valor de `CLAVE` en `config` (no secreto)    |
 
 ```js
 var DB = "${db.main}";
@@ -113,7 +234,8 @@ hola.fetch("inceptiondb", "/v1/databases/" + DB + "/collections/patterns:insert"
 ```
 
 Solo esos espacios de nombres son marcadores: los *template literals* de
-JavaScript (`` `${nombre}` ``) no se tocan. Un nombre desconocido
+JavaScript (`` `${nombre}` ``) no se tocan (pero `` `${config.x}` `` sí es un
+marcador: escríbelo `$${config.x}` si es JavaScript). Un nombre desconocido
 (`${db.otra}`) es un error de `hola validate`. Para escribir el texto literal
 `${db.main}` usa `$${db.main}`.
 
@@ -137,7 +259,8 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
 | `hola deploy [--prune] [--yes] [--skip-routers]` | Aplica el plan. Idempotente. |
 | `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-project-<project_id>`). `--json` da un evento JSON por línea. |
-| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, y la web estática (configuración y ficheros) a `hola.yaml`. |
+| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) y nombres de secretos a `hola.yaml`. |
+| `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos de los contenedores. Nunca imprime valores. |
 | `hola open` | Imprime la URL del proyecto (primer host verificado). |
 | `hola mcp` | Servidor MCP por stdio para agentes de IA (ver [Servidor MCP](#servidor-mcp)). |
 | `hola docs` | Imprime la guía para agentes de IA ([`AGENTS.md`](AGENTS.md)). |
@@ -146,7 +269,10 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 ### `plan` y `deploy`
 
 Orden de aplicación: bases de datos → colecciones → índices → bucket →
-ficheros estáticos → lambdas → routers.
+ficheros estáticos → buckets → lambdas → secretos (huérfanos) →
+contenedores → routers. Acciones del plan: `create`, `update`, `delete`,
+`noop`, `orphan`, `missing` (secreto sin valor) y `skip` (schedules,
+`--skip-routers`).
 
 - **Bases de datos, colecciones, índices**: se crean si faltan. Un índice que
   cambia de definición se borra y se vuelve a crear.
@@ -163,15 +289,21 @@ ficheros estáticos → lambdas → routers.
     compara los prefijos sin barra final y por segmentos). Sin web estática,
     un único router `lambda` en `/`.
 
+  - un router `container` por contenedor con `path` (`config.service` = su
+    nombre). Los routers `container` de servicios que no están en el
+    manifiesto no son de `hola` y se conservan. Si el manifiesto no tiene
+    `static` ni lambdas, los routers `lambda`/`static` tampoco son de `hola`.
+
   Se usan **todos los hosts verificados** del proyecto, salvo donde un router
   que no es de `hola` (p. ej. `proxy`) ya sirve la misma ruta. Los routers que
   no son de `hola` se conservan tal cual. Los dominios propios se añaden y
   verifican en la consola.
 - **Huérfanos** (`orphan`): recursos del proyecto que no están en el
   manifiesto (bases de datos, colecciones e índices de las bases gestionadas,
-  ficheros del bucket, lambdas). Solo se borran con `--prune`. Sin terminal,
-  borrar exige además `--yes`. Los buckets que no son `static.bucket` no se
-  tocan nunca.
+  ficheros del bucket, lambdas; con las claves `buckets`/`containers`, también
+  buckets y servicios de run; secretos de los contenedores). Solo se borran
+  con `--prune` (los buckets con ficheros nunca; los contenedores se
+  detienen). Sin terminal, borrar exige además `--yes`.
 - La API key **debe ser del proyecto del entorno** (`project_mismatch` si no):
   así una key equivocada nunca despliega en otro proyecto.
 - En un terminal y sin `--yes`, `deploy` pide confirmación si hay cambios.
@@ -183,7 +315,13 @@ las rutas F4), `plan`/`deploy` fallan con `routers_unavailable`; con
 ### `pull`
 
 - Sustituye los ids por marcadores (`${db.main}`, `${bucket.site}`), así que
-  el código exportado se puede volver a desplegar en otro entorno.
+  el código exportado se puede volver a desplegar en otro entorno. Un fichero
+  local cuyo código, con sus marcadores (también `${config.X}` y `${env}`)
+  rellenados, es el de la plataforma se deja como está.
+- Contenedores: `tag:` con el tag desplegado, `port`, `cpu`, `memory`,
+  `path` (de su router) y `env` (sin las claves que ya están en `config` con
+  el mismo valor). Si el contenedor ya está en `hola.yaml` se conserva su
+  `build`/`image`. Los secretos se exportan solo por nombre.
 - Si ya hay un `hola.yaml`, **añade** lo que falta (conservando comentarios y
   orden); lo que difiere se informa como conflicto y solo se sobrescribe con
   `--force`. Nunca sobrescribe ficheros locales sin `--force` (sale con 1 si hay
@@ -201,10 +339,12 @@ las rutas F4), `plan`/`deploy` fallan con `routers_unavailable`; con
 | `HOLA_PLATFORM_SCHEME` | `https` (por defecto) o `http`. |
 | `HOLA_PLATFORM_PORT` | Puerto de Glue (por defecto, ninguno). |
 | `HOLA_CONFIG_DIR` | Directorio de configuración (por defecto `$XDG_CONFIG_HOME/hola` o `~/.config/hola`). |
+| `HOLA_DOCKER` | Binario de Docker para `build`/`image` (por defecto `docker`). |
 
 Los servicios se llaman a través de Glue en `<servicio>.<dominio>`:
-`projects`, `lambda`, `inceptiondb`, `files` e `instantlogs`, con las cabeceras
-`Api-Key`/`Api-Secret`.
+`projects`, `lambda`, `inceptiondb`, `files`, `instantlogs` y `run`, con las
+cabeceras `Api-Key`/`Api-Secret` (el registry `run.<dominio>/v2`, con la
+misma key como HTTP Basic).
 
 Plataforma local (scripts de `e2e/`):
 
@@ -221,6 +361,10 @@ En [`examples/`](examples):
   índice. Las lambdas reciben el id de la base de datos con `${db.main}`.
 - [`calculadora`](examples/calculadora): página estática y una lambda
   (`POST /api/calc`).
+- [`tablon`](examples/tablon): página estática, una lambda que lee `config`
+  y `${bucket.tablon-adjuntos}`, un bucket extra y un contenedor Go
+  (`build: notas/`, en `/notas`) con `config`, `env` y el secreto
+  `ADMIN_TOKEN` (`hola secrets set ADMIN_TOKEN` antes del primer deploy).
 
 ```sh
 cd examples/secuenciador
@@ -243,7 +387,7 @@ hola open --env staging
   |---|---|
   | 0 | bien |
   | 1 | error de la plataforma o inesperado (`routers_unavailable`, conflictos de `pull`...) |
-  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`) |
+  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `unknown_secret`, `no_containers`) |
   | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`) |
   | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`) |
   | 5 | la plataforma no responde (`network_error`, `dns_error`) |
@@ -293,7 +437,7 @@ Herramientas (el resultado es el mismo JSON que `--json`; los errores llevan
 | `hola_logs {env?, source?, grep?, request_id?, limit?, since?}` | Últimos eventos (100 por defecto, 1000 como mucho, mensajes largos recortados, 256 KiB en total). Sin `follow`. |
 | `hola_whoami {env?}` | Proyecto de la API key y si coincide con el entorno (sin la key). |
 | `hola_open {env?}` | URL del proyecto (no abre el navegador). |
-| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, routers y hosts. |
+| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, contenedores (estado, tag, claves de `env` y nombres de secretos, nunca valores), routers y hosts. |
 | `hola_db_find {env?, database, collection, filter?, limit?}` | Consulta de solo lectura de una colección (20 documentos por defecto, 200 como mucho). `filter` es un filtro (`{"name": "Ana"}`) o un cuerpo de `find` de inceptiondb (`{"index": "by-id", "value": "x"}`). |
 | `hola_pull {dir, env?, force?, skip_routers?}` | `hola pull --dir`. |
 
@@ -317,6 +461,9 @@ Seguridad:
   lo piden.
 - Los routers que no son de `hola` (`proxy`...) se listan sin `config` ni
   cabeceras.
+- No hay herramienta para guardar secretos: los valores nunca pasan por el
+  agente. Si el plan tiene `missing`, el usuario ejecuta `hola secrets set
+  NOMBRE` en su terminal.
 
 ## Desarrollo
 
@@ -327,6 +474,7 @@ $(go env GOROOT)/bin/gofmt -l .
 ```
 
 Paquetes: `cmd/hola` (main), `hola` (raíz: `AGENTS.md` embebido),
+`internal/image` (contexto de build, `docker save` → registry de run),
 `internal/cli` (comandos, salida y servidor MCP),
 `internal/manifest` (hola.yaml, validación, plantillas), `internal/platform`
 (clientes de los servicios y errores), `internal/plan` (estado, diff y

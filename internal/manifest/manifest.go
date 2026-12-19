@@ -176,7 +176,7 @@ func (l Lambda) Lang() string {
 }
 
 // TopLevelKeys known by this version. Unknown ones are warnings so that newer
-// manifests (containers, schedules, secrets...) still work with older CLIs.
+// manifests still work with older CLIs.
 var TopLevelKeys = []string{"project", "environments", "static", "lambdas", "databases", "buckets", "config", "secrets", "containers", "schedules"}
 
 // Load reads and parses a manifest (not validated: see Validate).

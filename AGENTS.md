@@ -1,7 +1,8 @@
 # hola: guide for AI agents
 
 `hola` manages a [hola.cloud](https://hola.cloud) project as code: one
-`hola.yaml` describes databases, a static site and JavaScript lambdas, and
+`hola.yaml` describes databases, a static site, JavaScript lambdas, buckets,
+config, secrets and containers, and
 `hola deploy` makes an environment match it. Deploys are deterministic and
 idempotent: a second deploy changes nothing.
 
@@ -13,8 +14,10 @@ Use it through the MCP server (`hola mcp`, tools `hola_*`) or the CLI with
 1. Edit `hola.yaml` and the files it points to.
 2. `hola_validate` (`hola validate --json`): fix every error.
 3. `hola_plan` (`hola plan --json`): review `changes[].action`
-   (`create`, `update`, `delete`, `noop`, `orphan`), `summary` and `warnings`.
-   Tell the user what will change.
+   (`create`, `update`, `delete`, `noop`, `orphan`, `missing`, `skip`),
+   `summary` and `warnings`. Tell the user what will change. `missing` is a
+   secret without value: ask the user to run `hola secrets set NAME` in their
+   terminal (deploy refuses until then).
 4. `hola_deploy` with `confirm: true` (`hola deploy --json`).
 5. `hola_plan` again: it must show no changes.
 6. `hola_logs` (`hola logs --json --tail 50`) to check the lambdas, and
@@ -24,8 +27,13 @@ Rules:
 
 - Never use `prune` (`--prune`) unless the user asked to delete resources:
   it deletes every `orphan` of the plan (lambdas, databases, collections,
-  indexes, files that are not in `hola.yaml`). Data in a deleted database or
-  collection is lost.
+  indexes, files, empty buckets, container secrets that are not in
+  `hola.yaml`) and stops orphan containers. Data in a deleted database or
+  collection is lost. Orphans with `no_prune: true` (buckets with files) are
+  never deleted.
+- Never read, print, write or pass secret values. `secrets:` lists names
+  only; values are stored by the user with `hola secrets set NAME` (stdin or
+  `--from-env VAR`). There is no MCP tool for it on purpose.
 - To start from an existing project, `hola_pull` (`hola pull --dir <d>`)
   writes `hola.yaml` and the code; then plan must show no changes.
 - Credentials come from `HOLA_API_KEY`/`HOLA_API_SECRET` or `hola login`
@@ -55,6 +63,19 @@ databases:
         indexes:
           - { name: by-id, field: id, type: map }          # map | fts: field
           - { name: by-date, type: btree, fields: [created_at] }
+buckets: [uploads]                     # extra buckets; ${bucket.uploads}
+config: { GREETING: hola }             # NOT secret: container env + ${config.GREETING}
+secrets: [API_TOKEN]                   # names only (containers only)
+containers:                            # run services <project-id>/<name>
+  - name: api                          # lowercase, digits, . _ -
+    build: svc/                        # or image: nginx:1.27, or tag: v3 (already pushed)
+    port: 8080                         # internal port (default 8080)
+    path: /svc                         # Glue container router (optional)
+    env: { MODE: dev }                 # on top of config
+    cpu: 0.5                           # default 0.5
+    memory: 512Mi                      # default 512Mi
+schedules:                             # validated only: NOT deployed (no cron yet)
+  - { name: nightly, cron: "0 3 * * *", call: "lambda:save" }   # or http: /path
 ```
 
 - Resources are identified by name; paths are relative to `hola.yaml`.
@@ -62,9 +83,22 @@ databases:
 - Quote paths with `{...}` inside inline maps: `path: "/api/items/{id}"`.
 - Lambdas must not live under the static path: with `static.path: /`, put
   them under a prefix such as `/api/`.
-- In lambda code, `${db.<name>}`, `${bucket.<name>}` and `${env}` are
-  replaced with the ids of the environment at deploy time. JavaScript
-  template literals (`` `${x}` ``) are left alone; `$${db.main}` is a literal.
+- In lambda code, `${db.<name>}`, `${bucket.<name>}`, `${config.<KEY>}`
+  and `${env}` are replaced at deploy time. JavaScript template literals
+  (`` `${x}` ``) are left alone; `$${db.main}` is a literal.
+- Lambdas have no environment variables or secrets (platform limit): config
+  reaches them as placeholders written into the code, so never put secrets
+  in `config`. Secrets are for containers.
+- Buckets, containers: with the key present (even `[]`), the project's other
+  buckets/run services are orphans. `--prune` deletes only empty buckets and
+  only stops containers (run has no delete).
+- Containers: `build` runs `docker build` locally and uploads the image
+  (content-addressed tag, no push when unchanged); `image` exports a docker
+  image (mutable tags such as `latest` are not re-detected); `tag` deploys a
+  tag already in the project registry (no docker; `hola pull` writes it).
+  Deploy waits until the deployment runs; container output:
+  `hola_logs` with `source: run`. Container paths must differ from the
+  static path and the lambda prefixes.
 
 ## Lambdas (JavaScript)
 
@@ -105,7 +139,11 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `routers_unavailable` | old platform: retry with `skip_routers` (`--skip-routers`) |
 | `network_error`, `dns_error` | platform unreachable: check `HOLA_DOMAIN`, `HOLA_PLATFORM_SCHEME`, `HOLA_PLATFORM_PORT` |
 | `database_not_found`, `collection_not_found` | `hola_db_find`: check the names with `hola_resources`; `hola_deploy` creates the ones of `hola.yaml` |
-| `path_outside_root` | MCP only: `dir` and the manifest paths must stay inside the server's working directory |
+| `path_outside_root` | MCP only: `dir` and the manifest paths (also `containers[].build`) must stay inside the server's working directory |
+| `missing_secrets` | the user runs `hola secrets set NAME` (never pass the value yourself) |
+| `deploy_failed` | the container exited or failed its probe: `hola_logs` with `source: run`, fix, deploy again |
+| `docker_not_found`, `docker_failed` | docker is needed for `build`/`image` containers (`tag` needs none); read the docker output in the message |
+| `tag_not_found` | the `tag:` of a container is not in the registry: push it or use `build`/`image` |
 
 Plan warnings worth acting on: unverified hosts (verify the domain in the
 console), duplicated names on the platform (only the first is managed), many
