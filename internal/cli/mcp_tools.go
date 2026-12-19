@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -343,6 +344,12 @@ func describeResources(t *deploy.Target, st *plan.State) map[string]any {
 			continue
 		}
 		v := routerView{Type: plan.NormalizeType(r.Type), Paths: r.Paths, Hosts: r.Hosts}
+		if v.Paths == nil {
+			v.Paths = []string{}
+		}
+		if v.Hosts == nil {
+			v.Hosts = []plan.Host{}
+		}
 		if plan.Managed(r.Type) {
 			v.Config = r.Config
 		}
@@ -408,8 +415,11 @@ func (h *mcpServer) dbFind(ctx context.Context, _ *mcp.CallToolRequest, in findI
 	}
 	body["limit"] = limit + 1 // one more tells whether there are more
 	docs, truncated, err := t.Client.Find(ctx, db.ID, in.Collection, body, limit+1, findMaxBytes)
-	if err != nil {
-		return errorResult(err), nil, nil
+	if e := platform.AsError(err); e != nil {
+		if strings.Contains(e.Message, "collection not found") { // inceptiondb answers 500
+			e.Code, e.Hint = "collection_not_found", "hola_resources lists the collections of each database"
+		}
+		return errorResult(e), nil, nil
 	}
 	more := truncated || len(docs) > limit
 	if len(docs) > limit {

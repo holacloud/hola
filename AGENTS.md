@@ -104,6 +104,7 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `confirmation_required` | deploy needs `confirm: true` (CLI: `--yes` to delete without a terminal) |
 | `routers_unavailable` | old platform: retry with `skip_routers` (`--skip-routers`) |
 | `network_error`, `dns_error` | platform unreachable: check `HOLA_DOMAIN`, `HOLA_PLATFORM_SCHEME`, `HOLA_PLATFORM_PORT` |
+| `database_not_found`, `collection_not_found` | `hola_db_find`: check the names with `hola_resources`; `hola_deploy` creates the ones of `hola.yaml` |
 | `path_outside_root` | MCP only: `dir` and the manifest paths must stay inside the server's working directory |
 
 Plan warnings worth acting on: unverified hosts (verify the domain in the

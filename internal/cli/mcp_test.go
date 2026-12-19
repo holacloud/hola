@@ -207,6 +207,7 @@ func TestMCPDBFind(t *testing.T) {
 		t.Fatalf("find limit: %v", lim)
 	}
 	m.mustFail("hola_db_find", map[string]any{"database": "other", "collection": "patterns"}, "database_not_found")
+	m.mustFail("hola_db_find", map[string]any{"database": "main", "collection": "nope"}, "collection_not_found")
 	if calls := m.fake.MutatingCalls(); len(calls) != 0 {
 		t.Fatalf("db_find changed the project: %v", calls)
 	}
