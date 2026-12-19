@@ -143,10 +143,19 @@ func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Pla
 	return p, nil
 }
 
+// Blocked returns why the plan can not be applied: containers to deploy
+// without the value of some of their secrets.
+func (p *Plan) Blocked() error {
+	if len(p.blocked) == 0 {
+		return nil
+	}
+	return platform.Errorf("missing_secrets", "store them with `hola secrets set <NAME>` (value from stdin or --from-env), then deploy again", "secrets without value on the platform: %s", strings.Join(p.blocked, "; "))
+}
+
 // Apply runs the changes in order. done is called after each applied change.
 func (p *Plan) Apply(ctx context.Context, done func(*Change, error)) error {
-	if len(p.blocked) > 0 {
-		return platform.Errorf("missing_secrets", "store them with `hola secrets set <NAME>` (value from stdin or --from-env), then deploy again", "secrets without value on the platform: %s", strings.Join(p.blocked, ", "))
+	if err := p.Blocked(); err != nil {
+		return err
 	}
 	for _, c := range p.Changes {
 		if c.apply == nil || (c.Action != Create && c.Action != Update && c.Action != Delete) {

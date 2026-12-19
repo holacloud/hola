@@ -264,6 +264,9 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 	if !a.json {
 		a.printPlan(p, *pf.verbose)
 	}
+	if err := p.Blocked(); err != nil && p.HasChanges() {
+		return err
+	}
 	if !p.HasChanges() {
 		if a.json {
 			a.emitJSON(deployOutput(p, nil, true))

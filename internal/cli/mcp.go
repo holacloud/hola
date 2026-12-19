@@ -44,7 +44,8 @@ Tools:
   hola_logs       recent log events (no follow, at most 1000)
   hola_whoami     project of the API key
   hola_open       URL of the project (does not open a browser)
-  hola_resources  lambdas, databases, collections, indexes, buckets, routers
+  hola_resources  lambdas, databases, collections, indexes, buckets,
+                  containers (no env values, secret names only), routers
   hola_db_find    read-only query of a collection (at most 200 documents)
   hola_pull       export the project into a directory
 Resources: hola://manifest (hola.yaml), hola://docs (guide for agents).
@@ -55,11 +56,14 @@ Safety:
   - Credentials come from HOLA_API_KEY/HOLA_API_SECRET or hola login, like
     the CLI, and are never returned.
   - hola_deploy needs confirm: true; prune deletes the orphans of the plan.
+  - There is no tool to set secrets: secret values must not go through the
+    agent. The user runs hola secrets set NAME in a terminal.
 `
 
 const mcpInstructions = `Operate the hola.cloud project described by hola.yaml in the working directory.
 Safe workflow: hola_validate -> hola_plan (review and tell the user the changes) -> hola_deploy with confirm: true -> hola_plan shows no changes -> hola_logs to check.
 Use prune only when the user asked to delete resources. Read hola://docs for the manifest reference and common errors.
+Secrets (plan action missing): ask the user to run hola secrets set NAME in a terminal; never handle secret values.
 Credentials come from the server environment (HOLA_API_KEY/HOLA_API_SECRET or hola login): never ask the user to paste secrets.`
 
 // Bounds of the tool outputs.
@@ -271,6 +275,13 @@ func (h *mcpServer) manifestIn(dir string) (string, error) {
 	for _, l := range m.Lambdas {
 		if l.File != "" {
 			if err := h.inside(m.Abs(l.File), "lambdas["+l.Name+"].file "+l.File); err != nil {
+				return "", err
+			}
+		}
+	}
+	for _, c := range m.Containers {
+		if c.Build != "" {
+			if err := h.inside(m.Abs(c.Build), "containers["+c.Name+"].build "+c.Build); err != nil {
 				return "", err
 			}
 		}

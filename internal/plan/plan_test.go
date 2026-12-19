@@ -175,3 +175,36 @@ func TestLocalFilesAndContentType(t *testing.T) {
 		}
 	}
 }
+
+func TestDesiredRoutersContainers(t *testing.T) {
+	other := `{"type":"container","hosts":[{"name":"a.hola.cloud","verified":true}],"paths":["/other"],"config":{"service":"hand-made"}}`
+	mine := `{"type":"container","hosts":[{"name":"a.hola.cloud","verified":true}],"paths":["/old"],"config":{"service":"api"}}`
+	m := &manifest.Manifest{Containers: []manifest.Container{{Name: "api", Path: "/svc/"}, {Name: "worker"}}}
+	res, err := DesiredRouters(raws(t, lambdaRouter, other, mine), m, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Managed || !res.Changed() || len(res.Routers) != 3 {
+		t.Fatalf("routers: %d %v", len(res.Routers), res.After)
+	}
+	// without static or lambdas the lambda router is not hola's: kept as is
+	if string(res.Routers[0]) != lambdaRouter || string(res.Routers[1]) != other {
+		t.Fatalf("unmanaged routers not kept: %s", res.Routers)
+	}
+	var c Router
+	json.Unmarshal(res.Routers[2], &c)
+	if c.Type != "container" || !reflect.DeepEqual(c.Paths, []string{"/svc"}) || c.Config["service"] != "api" || len(c.Hosts) != 1 {
+		t.Fatalf("container router: %+v", c)
+	}
+	// no path: its router is removed
+	m.Containers[0].Path = ""
+	res, _ = DesiredRouters(raws(t, lambdaRouter, other, mine), m, "")
+	if len(res.Routers) != 2 || !res.Changed() {
+		t.Fatalf("router of a container without path not removed: %s", res.Routers)
+	}
+	// nothing of the manifest routed: routers left alone
+	res, _ = DesiredRouters(raws(t, lambdaRouter, other), m, "")
+	if res.Changed() || len(res.Routers) != 2 {
+		t.Fatalf("changed: %s", res.Routers)
+	}
+}

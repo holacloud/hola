@@ -458,3 +458,51 @@ containers:
 		t.Fatalf("plan after tag deploy: %d", code)
 	}
 }
+
+func TestMCPSections(t *testing.T) {
+	m := setupMCP(t)
+	fd := &fakeplatform.Docker{}
+	old := deploy.NewDocker
+	deploy.NewDocker = func(io.Writer) image.Docker { return fd }
+	t.Cleanup(func() { deploy.NewDocker = old })
+	plan.DeployPoll = 0
+	y := readFile(t, filepath.Join(m.dir, "hola.yaml"))
+	os.MkdirAll(filepath.Join(m.dir, "svc"), 0o755)
+	os.WriteFile(filepath.Join(m.dir, "svc", "Dockerfile"), []byte("FROM scratch\n"), 0o644)
+	writeManifest(t, m.dir, y+"config: { MODE: prod }\nsecrets: [API_TOKEN]\ncontainers:\n  - { name: api, build: svc, path: /svc, env: { DB_PASSWORD: hunter2-value } }\n")
+
+	// the plan shows the missing secret; deploy refuses
+	p := m.mustCall("hola_plan", nil)
+	if p["summary"].(map[string]any)["missing"] != 1.0 {
+		t.Fatalf("plan: %v", p)
+	}
+	m.mustFail("hola_deploy", map[string]any{"confirm": true}, "missing_secrets")
+	if _, s, code := m.runStdin(secretValue, "secrets", "set", "API_TOKEN"); code != 0 {
+		t.Fatal(s)
+	}
+	m.mustCall("hola_deploy", map[string]any{"confirm": true})
+
+	r := m.mustCall("hola_resources", nil)
+	cs := r["containers"].([]any)
+	if len(cs) != 1 {
+		t.Fatalf("containers: %v", r)
+	}
+	c := cs[0].(map[string]any)
+	if c["name"] != "api" || c["status"] != "running" || !strings.Contains(jsonString(c["env_keys"]), "DB_PASSWORD") || jsonString(c["secrets"]) != `["API_TOKEN"]` {
+		t.Fatalf("container view: %v", c)
+	}
+	if !strings.Contains(jsonString(r["routers"]), `"service":"api"`) {
+		t.Fatalf("container router config: %v", r["routers"])
+	}
+	for _, o := range m.outputs {
+		if strings.Contains(o, "hunter2-value") || strings.Contains(o, secretValue) {
+			t.Fatalf("a value leaked: %s", o)
+		}
+	}
+
+	// a build directory outside the root is refused
+	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "Dockerfile"), []byte("FROM scratch\n"), 0o644)
+	writeManifest(t, m.dir, y+"containers:\n  - { name: api, build: "+outside+" }\n")
+	m.mustFail("hola_plan", nil, "path_outside_root")
+}

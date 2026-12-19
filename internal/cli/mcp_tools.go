@@ -88,13 +88,14 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 		Name:        "hola_plan",
 		Annotations: readOnly("Plan a deploy"),
 		Description: "Show what hola_deploy would change in an environment, changing nothing. Returns changes[] " +
-			"(action create/update/delete/noop/orphan), summary and warnings, like `hola plan --json`. " +
-			"Run it after hola_validate and before every hola_deploy, and tell the user the changes. orphan = in the project but not in hola.yaml (deleted only with prune).",
+			"(action create/update/delete/noop/orphan/missing/skip), summary and warnings, like `hola plan --json`. " +
+			"Run it before every hola_deploy and tell the user the changes. orphan = not in hola.yaml (deleted only with prune). " +
+			"missing = a secret without value: the user runs `hola secrets set NAME` in a terminal (never handle secret values).",
 	}, h.plan)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_deploy",
 		Annotations: &mcp.ToolAnnotations{Title: "Deploy hola.yaml", DestructiveHint: ptr(true), IdempotentHint: true},
-		Description: "Apply hola.yaml to an environment: databases, collections, indexes, static files, lambdas, routers. Idempotent. " +
+		Description: "Apply hola.yaml to an environment: databases, collections, indexes, buckets, static files, lambdas, containers (docker build/push and run deploy, waits until running), routers. Idempotent. " +
 			"Requires confirm: true, only after reviewing hola_plan. prune: true also deletes every orphan of the plan: use it only when the user asked to delete. " +
 			"Returns {ok, applied, plan, hosts}; afterwards hola_plan should show no changes and hola_logs shows the lambda logs.",
 	}, h.deploy)
@@ -119,7 +120,7 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_resources",
 		Annotations: readOnly("Project resources"),
-		Description: "What exists now in the project of an environment: lambdas (name, method, path), databases with collections and indexes, buckets, routers and hosts. " +
+		Description: "What exists now in the project of an environment: lambdas (name, method, path), databases with collections and indexes, buckets, containers (run services: status, image tag, env keys and secret names, never values), routers and hosts. " +
 			"Read-only; use it to inspect a project, find orphans or before hola_db_find.",
 	}, h.resources)
 	mcp.AddTool(s, &mcp.Tool{
@@ -291,6 +292,22 @@ type databaseView struct {
 	Collections []collectionView `json:"collections"`
 }
 
+// containerView is a run service without env values (they may hold
+// credentials put there by hand) and with secret names only.
+type containerView struct {
+	Name       string   `json:"name"`
+	Repository string   `json:"repository"`
+	Status     string   `json:"status"`
+	Reference  string   `json:"reference,omitempty"`
+	Suspended  bool     `json:"suspended,omitempty"`
+	Port       int      `json:"port"`
+	CPUs       float64  `json:"cpus"`
+	Memory     string   `json:"memory"`
+	EnvKeys    []string `json:"env_keys"`
+	Secrets    []string `json:"secrets"`
+	Error      string   `json:"last_error,omitempty"`
+}
+
 type routerView struct {
 	Type   string         `json:"type"`
 	Paths  []string       `json:"paths"`
@@ -330,6 +347,29 @@ func describeResources(t *deploy.Target, st *plan.State) map[string]any {
 		"databases":  dbs,
 		"buckets":    buckets,
 	}
+	if st.RunErr != nil {
+		out["containers_error"] = platform.AsError(st.RunErr)
+	} else {
+		containers := []containerView{}
+		for _, svc := range st.RunServices {
+			v := containerView{Name: svc.Name(), Repository: svc.Repository, Status: "no deployment", Suspended: svc.Suspended,
+				Port: svc.DesiredConfig.InternalPort, CPUs: svc.DesiredConfig.CPUs, Memory: manifest.FormatMemory(svc.DesiredConfig.MemoryBytes),
+				EnvKeys: manifest.SortedKeys(svc.DesiredConfig.Env), Secrets: svc.SecretEnv}
+			if d := svc.Current(); d != nil {
+				v.Status, v.Reference = d.Status, d.Reference
+			} else if d := svc.LastFailed(); d != nil {
+				v.Status, v.Reference, v.Error = d.Status, d.Reference, d.Error
+			}
+			if svc.Suspended {
+				v.Status = "stopped"
+			}
+			if v.Secrets == nil {
+				v.Secrets = []string{}
+			}
+			containers = append(containers, v)
+		}
+		out["containers"] = containers
+	}
 	if st.ProjectErr != nil {
 		out["routers_error"] = platform.AsError(st.ProjectErr)
 		return out
@@ -350,7 +390,7 @@ func describeResources(t *deploy.Target, st *plan.State) map[string]any {
 		if v.Hosts == nil {
 			v.Hosts = []plan.Host{}
 		}
-		if plan.Managed(r.Type) {
+		if plan.Managed(r.Type) || v.Type == "container" {
 			v.Config = r.Config
 		}
 		routers = append(routers, v)
