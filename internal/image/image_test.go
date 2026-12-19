@@ -63,3 +63,28 @@ func TestLayoutWithoutIndex(t *testing.T) {
 		t.Fatalf("legacy docker save: %v", err)
 	}
 }
+
+// TestDockerExportIntegration exports a real image with the docker CLI:
+// HOLA_DOCKER_IT=<local image, e.g. alpine:3.25> go test ./internal/image/
+func TestDockerExportIntegration(t *testing.T) {
+	ref := os.Getenv("HOLA_DOCKER_IT")
+	if ref == "" {
+		t.Skip("HOLA_DOCKER_IT not set")
+	}
+	rc, err := (&CLI{}).Export(t.Context(), Source{Image: ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Extract(rc)
+	if cerr := rc.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	body, mediaType, m, err := l.Manifest()
+	if err != nil || len(body) == 0 || mediaType == "" || len(m.Layers) == 0 {
+		t.Fatalf("manifest: %v %s %+v", err, mediaType, m)
+	}
+}
