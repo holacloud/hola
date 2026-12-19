@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secuenciador · hola.cloud</title>
+<style>
+  :root {
+    --bg:#0c0e14; --panel:#151925; --cell:#202638; --cell-hover:#2a3148; --line:#2b3249;
+    --text:#e9ecf4; --muted:#8a92ab; --accent:#4f7cff; --danger:#e5484d;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:radial-gradient(1200px 600px at 50% -10%, #1a2140 0%, var(--bg) 60%); color:var(--text);
+         font-family:system-ui,-apple-system,"Segoe UI",sans-serif; display:flex; justify-content:center; padding:24px 12px; }
+  .app { width:min(1040px,100%); }
+  header { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+  h1 { margin:0; font-size:22px; letter-spacing:.3px; }
+  h1 span { color:var(--muted); font-weight:400; font-size:14px; margin-left:8px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; box-shadow:0 20px 60px rgba(0,0,0,.35); }
+  .controls { display:flex; flex-wrap:wrap; gap:14px 20px; align-items:center; margin-bottom:16px; }
+  .group { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; }
+  .group output { color:var(--text); min-width:3ch; font-variant-numeric:tabular-nums; }
+  input[type=range] { accent-color:var(--accent); width:120px; }
+  button { font:inherit; border:1px solid var(--line); background:var(--cell); color:var(--text); border-radius:10px; padding:8px 14px; cursor:pointer; }
+  button:hover { background:var(--cell-hover); }
+  button.primary { background:var(--accent); border-color:var(--accent); font-weight:600; min-width:110px; }
+  button.primary.playing { background:var(--danger); border-color:var(--danger); }
+  select { font:inherit; background:var(--cell); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:7px 10px; }
+  .grid-wrap { overflow-x:auto; padding-bottom:4px; }
+  .grid { display:grid; grid-template-columns:132px repeat(16, minmax(30px, 1fr)); gap:6px; min-width:720px; }
+  .label { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); white-space:nowrap; }
+  .mute { width:26px; height:26px; padding:0; border-radius:8px; font-size:11px; color:var(--muted); }
+  .mute.on { background:#3a2025; border-color:var(--danger); color:#ffb4b7; }
+  .cell { aspect-ratio:1; border-radius:8px; background:var(--cell); border:1px solid transparent; cursor:pointer; position:relative;
+          transition:background .08s, transform .08s, box-shadow .15s; touch-action:none; }
+  .cell.beat { background:#262d42; }
+  .cell:hover { background:var(--cell-hover); }
+  .cell.active { background:var(--c); box-shadow:0 0 12px -2px var(--c); }
+  .cell.now { border-color:rgba(255,255,255,.55); }
+  .cell.hit { transform:scale(1.12); box-shadow:0 0 22px 2px var(--c); filter:brightness(1.35); }
+  .steps { display:contents; }
+  .led { height:6px; border-radius:3px; background:#1c2131; margin-top:2px; }
+  .led.on { background:#ffd166; box-shadow:0 0 10px #ffd166; }
+  .bar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:16px; }
+  .share { font-size:13px; color:var(--muted); word-break:break-all; }
+  .share a { color:#9db4ff; }
+  .msg-error { color:#ff9ea1; }
+  footer { margin-top:14px; color:var(--muted); font-size:12px; text-align:center; }
+  kbd { background:#232a3d; border:1px solid var(--line); border-radius:5px; padding:1px 5px; font-size:11px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Secuenciador <span>8 pistas · 16 pasos</span></h1>
+    <div class="group"><kbd>Espacio</kbd> reproducir/parar</div>
+  </header>
+  <div class="panel">
+    <div class="controls">
+      <button id="play" class="primary">▶ Reproducir</button>
+      <div class="group">Tempo <input id="bpm" type="range" min="60" max="200" value="112"><output id="bpmOut">112</output> BPM</div>
+      <div class="group">Swing <input id="swing" type="range" min="0" max="60" value="0"><output id="swingOut">0</output>%</div>
+      <div class="group">Volumen <input id="vol" type="range" min="0" max="100" value="80"></div>
+      <div class="group">Ritmo
+        <select id="preset">
+          <option value="">—</option>
+          <option value="house">House</option>
+          <option value="hiphop">Hip hop</option>
+          <option value="rock">Rock</option>
+          <option value="reggaeton">Reggaetón</option>
+        </select>
+      </div>
+      <button id="random">🎲 Aleatorio</button>
+      <button id="clear">Borrar</button>
+    </div>
+    <div class="grid-wrap"><div class="grid" id="grid"></div></div>
+    <div class="bar">
+      <input id="name" placeholder="Nombre del ritmo" maxlength="60" style="font:inherit;background:var(--cell);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-width:200px">
+      <button id="save">💾 Guardar y compartir</button>
+      <div class="share" id="share"></div>
+    </div>
+  </div>
+  <footer>Sonidos sintetizados en tu navegador · los ritmos se guardan con una lambda en la base de datos del proyecto</footer>
+</div>
+<script>
+  const STEPS = 16;
+  const TRACKS = [
+    { id: 'kick',  name: 'Bombo',         color: '#ff5d73' },
+    { id: 'snare', name: 'Caja',          color: '#ffa94d' },
+    { id: 'clap',  name: 'Palmas',        color: '#ffd166' },
+    { id: 'chh',   name: 'Charles',       color: '#4cd4a0' },
+    { id: 'ohh',   name: 'Charles abierto', color: '#38bdf8' },
+    { id: 'tom',   name: 'Tom',           color: '#818cf8' },
+    { id: 'bell',  name: 'Cencerro',      color: '#c084fc' },
+    { id: 'bass',  name: 'Bajo',          color: '#f472b6' },
+  ];
+  const PRESETS = {
+    house:     { bpm: 124, rows: ['x...x...x...x...', '....x.......x...', '................', '..x...x...x...x.', '................', '................', '................', 'x..x..x...x..x..'] },
+    hiphop:    { bpm: 92,  rows: ['x......x..x.....', '....x.......x...', '................', 'x.x.x.x.x.x.x.x.', '...............x', '................', '................', 'x......x..x.....'] },
+    rock:      { bpm: 118, rows: ['x.......x.x.....', '....x.......x...', '................', 'x.x.x.x.x.x.x.x.', '................', '.............xx.', '................', 'x.......x.x.....'] },
+    reggaeton: { bpm: 96,  rows: ['x...x...x...x...', '...x..x....x..x.', '................', 'x.x.x.x.x.x.x.x.', '................', '................', '..x.......x.....', 'x...x...x...x...'] },
+  };
+
+  let grid = TRACKS.map(() => new Array(STEPS).fill(false));
+  let muted = TRACKS.map(() => false);
+  const cells = [], leds = [];
+
+  // ---------- UI ----------
+  const gridEl = document.getElementById('grid');
+  function buildGrid() {
+    gridEl.appendChild(document.createElement('div'));
+    for (let s = 0; s < STEPS; s++) { const led = document.createElement('div'); led.className = 'led'; leds.push(led); gridEl.appendChild(led); }
+    TRACKS.forEach((t, r) => {
+      const label = document.createElement('div'); label.className = 'label';
+      const m = document.createElement('button'); m.className = 'mute'; m.textContent = 'M'; m.title = 'Silenciar ' + t.name;
+      m.addEventListener('click', () => { muted[r] = !muted[r]; renderRow(r); });
+      const n = document.createElement('span'); n.textContent = t.name;
+      n.style.cursor = 'pointer'; n.title = 'Escuchar'; n.addEventListener('click', () => { ensureAudio(); play(t.id, audio.currentTime + 0.01); });
+      label.append(m, n); gridEl.appendChild(label);
+      cells[r] = [];
+      for (let s = 0; s < STEPS; s++) {
+        const c = document.createElement('div');
+        c.className = 'cell' + (s % 4 === 0 ? ' beat' : '');
+        c.style.setProperty('--c', t.color);
+        c.dataset.r = r; c.dataset.s = s;
+        cells[r][s] = c; gridEl.appendChild(c);
+      }
+      label.dataset.row = r;
+    });
+  }
+  function renderRow(r) {
+    cells[r].forEach((c, s) => c.classList.toggle('active', grid[r][s]));
+    const label = gridEl.querySelector('.label[data-row="' + r + '"]');
+    label.querySelector('.mute').classList.toggle('on', muted[r]);
+    cells[r].forEach(c => c.style.opacity = muted[r] && grid[r][+c.dataset.s] ? '.35' : '');
+  }
+  function renderAll() { TRACKS.forEach((_, r) => renderRow(r)); }
+
+  // paint with the pointer: the first cell decides on/off for the drag
+  let painting = null;
+  gridEl.addEventListener('pointerdown', e => {
+    const c = e.target.closest('.cell'); if (!c) return;
+    e.preventDefault();
+    const r = +c.dataset.r, s = +c.dataset.s;
+    painting = !grid[r][s];
+    setCell(r, s, painting);
+    if (painting) { ensureAudio(); play(TRACKS[r].id, audio.currentTime + 0.01); }
+  });
+  gridEl.addEventListener('pointerover', e => {
+    if (painting === null) return;
+    const c = e.target.closest('.cell'); if (!c) return;
+    setCell(+c.dataset.r, +c.dataset.s, painting);
+  });
+  window.addEventListener('pointerup', () => painting = null);
+  function setCell(r, s, v) { grid[r][s] = v; renderRow(r); }
+
+  // ---------- audio ----------
+  let audio = null, master = null, noise = null;
+  function ensureAudio() {
+    if (audio) { if (audio.state === 'suspended') audio.resume(); return; }
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    master = audio.createGain(); master.gain.value = volume(); master.connect(audio.destination);
+    noise = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+    const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const volume = () => (+document.getElementById('vol').value / 100) ** 2;
+  function env(t, peak, attack, decay) {
+    const g = audio.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+    g.connect(master); return g;
+  }
+  function osc(type, freq, t, dur, out) { const o = audio.createOscillator(); o.type = type; o.frequency.setValueAtTime(freq, t); o.connect(out); o.start(t); o.stop(t + dur); return o; }
+  function noiseSrc(t, dur, out) { const n = audio.createBufferSource(); n.buffer = noise; n.connect(out); n.start(t); n.stop(t + dur); return n; }
+  function filter(type, freq, q, out) { const f = audio.createBiquadFilter(); f.type = type; f.frequency.value = freq; if (q) f.Q.value = q; f.connect(out); return f; }
+  const SOUNDS = {
+    kick(t) { const g = env(t, 1, 0.002, 0.45); const o = osc('sine', 150, t, 0.5, g); o.frequency.exponentialRampToValueAtTime(42, t + 0.35); },
+    snare(t) { noiseSrc(t, 0.25, filter('highpass', 1200, 0, env(t, 0.7, 0.002, 0.18))); osc('triangle', 190, t, 0.12, env(t, 0.5, 0.002, 0.1)); },
+    clap(t) { [0, 0.012, 0.024].forEach((d, i) => noiseSrc(t + d, 0.2, filter('bandpass', 1500, 1.2, env(t + d, i === 2 ? 0.9 : 0.6, 0.001, i === 2 ? 0.16 : 0.03)))); },
+    chh(t) { noiseSrc(t, 0.08, filter('highpass', 7500, 0, env(t, 0.35, 0.001, 0.045))); },
+    ohh(t) { noiseSrc(t, 0.45, filter('highpass', 7000, 0, env(t, 0.3, 0.002, 0.32))); },
+    tom(t) { const o = osc('sine', 220, t, 0.45, env(t, 0.8, 0.002, 0.35)); o.frequency.exponentialRampToValueAtTime(110, t + 0.3); },
+    bell(t) { const out = filter('bandpass', 800, 3, env(t, 0.45, 0.002, 0.28)); osc('square', 540, t, 0.32, out); osc('square', 800, t, 0.32, out); },
+    bass(t) { const out = filter('lowpass', 420, 6, env(t, 0.6, 0.004, 0.24)); osc('sawtooth', 55, t, 0.3, out); osc('sawtooth', 55.4, t, 0.3, out); },
+  };
+  function play(id, t) { SOUNDS[id](t); }
+
+  // ---------- scheduler (look-ahead) ----------
+  const LOOKAHEAD_MS = 25, AHEAD_S = 0.12;
+  let playing = false, timer = null, step = 0, nextTime = 0;
+  const visual = [];
+  const bpm = () => +document.getElementById('bpm').value;
+  const swing = () => +document.getElementById('swing').value / 100;
+  function scheduler() {
+    while (nextTime < audio.currentTime + AHEAD_S) {
+      const sixteenth = 60 / bpm() / 4;
+      const t = nextTime + (step % 2 === 1 ? swing() * sixteenth * 0.5 : 0);
+      TRACKS.forEach((tr, r) => { if (grid[r][step] && !muted[r]) play(tr.id, t); });
+      visual.push({ step, t });
+      nextTime += sixteenth;
+      step = (step + 1) % STEPS;
+    }
+  }
+  let shown = -1;
+  function draw() {
+    if (!playing) return;
+    while (visual.length && visual[0].t <= audio.currentTime) {
+      const { step: s } = visual.shift();
+      if (shown >= 0) { leds[shown].classList.remove('on'); cells.forEach(row => row[shown].classList.remove('now')); }
+      leds[s].classList.add('on');
+      cells.forEach((row, r) => {
+        row[s].classList.add('now');
+        if (grid[r][s] && !muted[r]) { row[s].classList.add('hit'); setTimeout(() => row[s].classList.remove('hit'), 110); }
+      });
+      shown = s;
+    }
+    requestAnimationFrame(draw);
+  }
+  const playBtn = document.getElementById('play');
+  function start() {
+    ensureAudio(); playing = true; step = 0; nextTime = audio.currentTime + 0.05; visual.length = 0;
+    timer = setInterval(scheduler, LOOKAHEAD_MS); scheduler(); requestAnimationFrame(draw);
+    playBtn.textContent = '■ Parar'; playBtn.classList.add('playing');
+  }
+  function stop() {
+    playing = false; clearInterval(timer);
+    if (shown >= 0) { leds[shown].classList.remove('on'); cells.forEach(row => row[shown].classList.remove('now')); shown = -1; }
+    playBtn.textContent = '▶ Reproducir'; playBtn.classList.remove('playing');
+  }
+  playBtn.addEventListener('click', () => playing ? stop() : start());
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Space' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'SELECT') { e.preventDefault(); playing ? stop() : start(); }
+  });
+
+  // ---------- controls ----------
+  const bind = (id, out, fmt) => { const el = document.getElementById(id); const o = document.getElementById(out); const f = () => o.textContent = fmt ? fmt(el.value) : el.value; el.addEventListener('input', f); f(); return el; };
+  bind('bpm', 'bpmOut'); bind('swing', 'swingOut');
+  document.getElementById('vol').addEventListener('input', () => { if (master) master.gain.setTargetAtTime(volume(), audio.currentTime, 0.02); });
+  document.getElementById('clear').addEventListener('click', () => { grid = TRACKS.map(() => new Array(STEPS).fill(false)); renderAll(); });
+  document.getElementById('random').addEventListener('click', () => {
+    const density = [0.3, 0.18, 0.08, 0.5, 0.08, 0.1, 0.08, 0.22];
+    grid = TRACKS.map((_, r) => Array.from({ length: STEPS }, (_, s) => r === 0 && s % 4 === 0 ? Math.random() < 0.85 : Math.random() < density[r]));
+    renderAll();
+  });
+  document.getElementById('preset').addEventListener('change', e => {
+    const p = PRESETS[e.target.value]; if (!p) return;
+    grid = p.rows.map(row => [...row].map(ch => ch === 'x'));
+    setBpm(p.bpm); renderAll();
+  });
+  function setBpm(v) { const el = document.getElementById('bpm'); el.value = v; el.dispatchEvent(new Event('input')); }
+  function setSwing(v) { const el = document.getElementById('swing'); el.value = v; el.dispatchEvent(new Event('input')); }
+
+  // ---------- save / load (lambdas + base de datos del proyecto) ----------
+  const share = document.getElementById('share');
+  function showShare(id) {
+    const url = location.origin + location.pathname + '#p=' + id;
+    share.innerHTML = '';
+    const a = document.createElement('a'); a.href = url; a.textContent = url;
+    share.append('Enlace: ', a);
+    if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => share.append(' (copiado)'), () => {});
+  }
+  function showError(msg) { share.innerHTML = ''; const s = document.createElement('span'); s.className = 'msg-error'; s.textContent = msg; share.append(s); }
+  document.getElementById('save').addEventListener('click', async () => {
+    share.textContent = 'Guardando…';
+    try {
+      const res = await fetch('/api/patterns', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: document.getElementById('name').value.trim(), bpm: bpm(), swing: +document.getElementById('swing').value,
+          grid: grid.map(row => row.map(v => v ? 1 : 0)), muted }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Error ' + res.status);
+      history.replaceState(null, '', '#p=' + data.id);
+      showShare(data.id);
+    } catch (e) { showError('No se pudo guardar: ' + e.message); }
+  });
+  async function loadFromHash() {
+    const m = location.hash.match(/^#p=([a-f0-9]{10})$/); if (!m) return;
+    share.textContent = 'Cargando ritmo…';
+    try {
+      const res = await fetch('/api/patterns/' + m[1]);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Error ' + res.status);
+      grid = data.grid.map(row => row.map(v => !!v));
+      muted = (data.muted || []).map(v => !!v).concat(TRACKS.map(() => false)).slice(0, TRACKS.length);
+      setBpm(data.bpm); setSwing(data.swing || 0);
+      document.getElementById('name').value = data.name || '';
+      renderAll(); showShare(m[1]);
+    } catch (e) { showError('No se pudo cargar: ' + e.message); }
+  }
+
+  buildGrid();
+  grid = PRESETS.house.rows.map(row => [...row].map(ch => ch === 'x'));
+  setBpm(PRESETS.house.bpm);
+  renderAll();
+  loadFromHash();
+  window.addEventListener('hashchange', loadFromHash);
+</script>
+</body>
+</html>

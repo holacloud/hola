@@ -1,0 +1,17 @@
+# Secuenciador de ritmos: página estática + 2 lambdas + 1 base de datos.
+project: secuenciador
+
+environments:
+  staging: { project_id: project-00000000-0000-0000-0000-000000000000, domain: fulldump.net }
+  # prod: { project_id: project-... }        # dominio por defecto: hola.cloud
+
+static: { dir: public/, path: /, spa: false, bucket: site }
+
+lambdas:
+  - { name: secuenciador-save, method: POST, path: /api/patterns, file: api/save.js }
+  - { name: secuenciador-load, method: GET, path: "/api/patterns/{id}", file: api/load.js }
+
+databases:
+  main:
+    collections:
+      patterns: { indexes: [ { name: by-id, field: id, type: map } ] }

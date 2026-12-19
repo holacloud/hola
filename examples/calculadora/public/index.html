@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calculadora · hola.cloud</title>
+<style>
+  :root { --bg:#0f1117; --panel:#1a1d27; --key:#262a38; --key-hover:#30354a; --op:#3b6ef5; --eq:#22a06b; --text:#e8eaf0; --muted:#8a90a6; --err:#e5484d; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .calc { width:min(340px,92vw); background:var(--panel); border-radius:20px; padding:20px; box-shadow:0 20px 60px rgba(0,0,0,.45); }
+  .screen { background:#0b0d13; border-radius:12px; padding:14px 16px; margin-bottom:16px; text-align:right; min-height:92px; display:flex; flex-direction:column; justify-content:flex-end; overflow:hidden; }
+  .expr { color:var(--muted); font-size:15px; min-height:20px; word-break:break-all; }
+  .value { font-size:38px; font-weight:600; word-break:break-all; line-height:1.15; }
+  .value.error { color:var(--err); font-size:20px; }
+  .keys { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  button { border:0; border-radius:12px; padding:18px 0; font-size:20px; background:var(--key); color:var(--text); cursor:pointer; transition:background .1s, transform .05s; }
+  button:hover { background:var(--key-hover); }
+  button:active { transform:scale(.96); }
+  button.op { background:var(--op); }
+  button.eq { background:var(--eq); }
+  button.fn { color:var(--muted); }
+  button.zero { grid-column:span 2; }
+  button:disabled { opacity:.6; cursor:wait; }
+  footer { margin-top:14px; text-align:center; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main class="calc">
+  <div class="screen" aria-live="polite">
+    <div class="expr" id="expr"></div>
+    <div class="value" id="value">0</div>
+  </div>
+  <div class="keys">
+    <button class="fn" data-action="clear">C</button>
+    <button class="fn" data-action="sign">±</button>
+    <button class="fn" data-action="back">⌫</button>
+    <button class="op" data-op="/">÷</button>
+    <button data-digit="7">7</button><button data-digit="8">8</button><button data-digit="9">9</button>
+    <button class="op" data-op="*">×</button>
+    <button data-digit="4">4</button><button data-digit="5">5</button><button data-digit="6">6</button>
+    <button class="op" data-op="-">−</button>
+    <button data-digit="1">1</button><button data-digit="2">2</button><button data-digit="3">3</button>
+    <button class="op" data-op="+">+</button>
+    <button class="zero" data-digit="0">0</button>
+    <button data-action="dot">,</button>
+    <button class="eq" data-action="equals">=</button>
+  </div>
+  <footer>Las operaciones se calculan en una lambda de hola.cloud</footer>
+</main>
+<script>
+  const SYMBOL = { '+': '+', '-': '−', '*': '×', '/': '÷' };
+  const valueEl = document.getElementById('value');
+  const exprEl = document.getElementById('expr');
+  let current = '0', stored = null, op = null, fresh = false, busy = false;
+
+  function render(error) {
+    valueEl.classList.toggle('error', !!error);
+    valueEl.textContent = error || current.replace('.', ',');
+    exprEl.textContent = stored !== null && op ? stored.replace('.', ',') + ' ' + SYMBOL[op] : '';
+  }
+
+  async function compute(a, operator, b) {
+    const res = await fetch('api/calc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ a: Number(a), op: operator, b: Number(b) }),
+    });
+    const data = await res.json().catch(() => ({ error: 'Respuesta inválida' }));
+    if (!res.ok) throw new Error(data.error || 'Error ' + res.status);
+    return String(data.result);
+  }
+
+  async function resolvePending() {
+    if (stored === null || !op || fresh) return true;
+    busy = true; document.querySelectorAll('button').forEach(b => b.disabled = true);
+    try {
+      current = await compute(stored, op, current);
+      stored = null; op = null; fresh = true;
+      render();
+      return true;
+    } catch (e) {
+      current = '0'; stored = null; op = null; fresh = true;
+      render(e.message);
+      return false;
+    } finally {
+      busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false);
+    }
+  }
+
+  async function press(key) {
+    if (busy) return;
+    if (key.digit !== undefined) {
+      if (fresh || current === '0') { current = key.digit; fresh = false; }
+      else if (current.replace('-', '').replace('.', '').length < 15) current += key.digit;
+    } else if (key.op) {
+      if (!(await resolvePending())) return;
+      stored = current; op = key.op; fresh = true;
+    } else if (key.action === 'equals') {
+      if (!(await resolvePending())) return;
+    } else if (key.action === 'clear') {
+      current = '0'; stored = null; op = null; fresh = false;
+    } else if (key.action === 'sign') {
+      if (current !== '0') current = current.startsWith('-') ? current.slice(1) : '-' + current;
+    } else if (key.action === 'back') {
+      if (fresh) return;
+      current = current.length > 1 && current !== '-0' ? current.slice(0, -1) : '0';
+      if (current === '-') current = '0';
+    } else if (key.action === 'dot') {
+      if (fresh) { current = '0.'; fresh = false; }
+      else if (!current.includes('.')) current += '.';
+    }
+    render();
+  }
+
+  document.querySelector('.keys').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    press({ digit: b.dataset.digit, op: b.dataset.op, action: b.dataset.action });
+  });
+  document.addEventListener('keydown', e => {
+    if (/^[0-9]$/.test(e.key)) press({ digit: e.key });
+    else if ('+-*/'.includes(e.key) && e.key.length === 1) press({ op: e.key });
+    else if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); press({ action: 'equals' }); }
+    else if (e.key === 'Escape') press({ action: 'clear' });
+    else if (e.key === 'Backspace') press({ action: 'back' });
+    else if (e.key === '.' || e.key === ',') press({ action: 'dot' });
+  });
+  render();
+</script>
+</body>
+</html>

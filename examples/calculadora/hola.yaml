@@ -1,0 +1,10 @@
+# Calculadora: página estática + 1 lambda (sin base de datos).
+project: calculadora
+
+environments:
+  prod: { project_id: project-00000000-0000-0000-0000-000000000000 }
+
+static: { dir: public/, bucket: calculadora }
+
+lambdas:
+  - { name: calculadora-api, method: POST, path: /api/calc, file: api/calc.js }
