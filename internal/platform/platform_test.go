@@ -1,6 +1,12 @@
 package platform
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -81,5 +87,36 @@ not a frame at all
 	}
 	if got[3].Str("level") != "warn" || got[3].Message != "bye" {
 		t.Fatalf("%+v", got[3])
+	}
+}
+
+func TestFindBounds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/collections/c:find") {
+			http.NotFound(w, r)
+			return
+		}
+		for i := 0; i < 10; i++ {
+			fmt.Fprintf(w, "{\"i\":%d,\"pad\":%q}\n", i, strings.Repeat("x", 100))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	c := New(Endpoint{Domain: "test", Scheme: "http"}, Credentials{})
+	c.HTTP.Transport = &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, u.Host)
+	}}
+	ctx := context.Background()
+	docs, truncated, err := c.Find(ctx, "db", "c", map[string]any{}, 3, 1<<20)
+	if err != nil || len(docs) != 3 || truncated {
+		t.Fatalf("max docs: %d %v %v", len(docs), truncated, err)
+	}
+	docs, truncated, err = c.Find(ctx, "db", "c", map[string]any{}, 100, 300)
+	if err != nil || len(docs) != 2 || !truncated {
+		t.Fatalf("max bytes: %d %v %v", len(docs), truncated, err)
+	}
+	docs, truncated, err = c.Find(ctx, "db", "c", map[string]any{}, 100, 1<<20)
+	if err != nil || len(docs) != 10 || truncated {
+		t.Fatalf("all: %d %v %v", len(docs), truncated, err)
 	}
 }

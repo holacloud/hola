@@ -31,6 +31,8 @@ type ReadOptions struct {
 	Everything bool
 	// SkipRouters does not read the project (routers).
 	SkipRouters bool
+	// NoCode does not read the code of the lambdas (listing only).
+	NoCode bool
 }
 
 // ReadState reads the state relevant for the manifest.
@@ -87,7 +89,7 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 		wanted[l.Name] = true
 	}
 	for _, l := range list {
-		if wanted[l.Name] || o.Everything {
+		if (wanted[l.Name] || o.Everything) && !o.NoCode {
 			full, err := c.GetLambda(ctx, l.ID)
 			if err != nil {
 				return nil, err

@@ -36,6 +36,7 @@ type Index = platform.Index
 type Collection struct {
 	Name    string
 	Indexes map[string]Index
+	Docs    []map[string]any
 }
 
 type Database struct {
@@ -187,7 +188,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !(r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, ":listIndexes"))) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !(r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, ":listIndexes") || strings.HasSuffix(r.URL.Path, ":find"))) {
 		f.Calls = append(f.Calls, r.Method+" "+service+" "+r.URL.Path)
 	}
 	f.mu.Unlock()
@@ -361,6 +362,33 @@ func (f *Fake) serveDB(w http.ResponseWriter, r *http.Request, body []byte) {
 			}
 			delete(col.Indexes, in.Name)
 			w.WriteHeader(204)
+		case "find":
+			if col == nil {
+				boxError(w, 500, "", "collection not found")
+				return
+			}
+			in := struct {
+				Filter map[string]any `json:"filter"`
+				Skip   int            `json:"skip"`
+				Limit  int            `json:"limit"`
+			}{Limit: 1}
+			json.Unmarshal(body, &in)
+			w.Header().Set("Content-Type", "application/json")
+			for _, doc := range col.Docs {
+				if in.Limit == 0 {
+					break
+				}
+				if !matches(doc, in.Filter) {
+					continue
+				}
+				if in.Skip > 0 {
+					in.Skip--
+					continue
+				}
+				b, _ := json.Marshal(doc)
+				w.Write(append(b, '\n'))
+				in.Limit--
+			}
 		case "dropCollection":
 			delete(d.Collections, m[2])
 			w.WriteHeader(200)
@@ -402,6 +430,38 @@ func (f *Fake) serveDB(w http.ResponseWriter, r *http.Request, body []byte) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// matches is the equality filter of inceptiondb (top level fields only).
+func matches(doc, filter map[string]any) bool {
+	for k, v := range filter {
+		a, _ := json.Marshal(doc[k])
+		b, _ := json.Marshal(v)
+		if string(a) != string(b) {
+			return false
+		}
+	}
+	return true
+}
+
+// InsertDocument adds a document to a collection of the database with that
+// name (created if missing).
+func (f *Fake) InsertDocument(dbName, collection string, doc map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, d := range f.Databases {
+		if d.Name != dbName {
+			continue
+		}
+		col := d.Collections[collection]
+		if col == nil {
+			col = &Collection{Name: collection, Indexes: map[string]Index{}}
+			d.Collections[collection] = col
+		}
+		col.Docs = append(col.Docs, doc)
+		return
+	}
+	panic("fakeplatform: no database " + dbName)
 }
 
 func sortedCols(d *Database) []string {

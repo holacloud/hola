@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -168,6 +169,37 @@ func (c *Client) CreateIndex(ctx context.Context, db, collection string, ix Inde
 func (c *Client) DropIndex(ctx context.Context, db, collection, name string) error {
 	_, err := c.Do(ctx, Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db) + "/" + url.PathEscape(collection) + ":dropIndex", Body: map[string]string{"name": name}}, nil)
 	return err
+}
+
+// Find runs an inceptiondb find on a collection (body: filter, index, skip,
+// limit... as inceptiondb takes them) and returns at most max documents. At
+// most maxBytes of the response are read: truncated tells whether documents
+// were left out because of that limit.
+func (c *Client) Find(ctx context.Context, db, collection string, body map[string]any, max int, maxBytes int64) (docs []json.RawMessage, truncated bool, err error) {
+	r := Request{Service: ServiceInceptionDB, Method: http.MethodPost, Path: dbPath(db) + "/" + url.PathEscape(collection) + ":find", Body: body}
+	rc, err := c.Open(ctx, r)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rc.Close()
+	lr := &io.LimitedReader{R: rc, N: maxBytes}
+	dec := json.NewDecoder(lr)
+	docs = []json.RawMessage{}
+	for len(docs) < max {
+		var doc json.RawMessage
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			return docs, false, nil
+		}
+		if err != nil {
+			if lr.N <= 0 {
+				return docs, true, nil
+			}
+			return docs, false, &Error{Code: "bad_response", Message: fmt.Sprintf("decode documents: %v", err), Service: r.Service, Request: c.describe(r)}
+		}
+		docs = append(docs, doc)
+	}
+	return docs, false, nil
 }
 
 // ---- files ----
