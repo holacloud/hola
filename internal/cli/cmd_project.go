@@ -80,7 +80,7 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 	}
 	if *projectID == "" {
 		*projectID = `""`
-		note = "   # TODO: id of a hola.cloud project (console > project)"
+		note = "   # empty: the project of your API key (hola login) or $HOLA_PROJECT_ID"
 	}
 	if *domain != "" {
 		note += "\n    domain: " + *domain
@@ -396,10 +396,10 @@ func (a *App) cmdPull(ctx context.Context, args []string) error {
 		if err != nil {
 			return platform.Errorf("unknown_env", "", "%v", err)
 		}
-		in.Env, in.ProjectID = name, env.ProjectID
+		in.Env, in.ProjectID = name, env.ProjectFor()
 		ep := platform.ResolveEndpoint(env.Domain)
 		in.Domain = env.Domain
-		creds, _, err := credentials.Resolve(ep.Domain, env.ProjectID)
+		creds, _, err := credentials.Resolve(ep.Domain, in.ProjectID)
 		if err != nil {
 			return err
 		}

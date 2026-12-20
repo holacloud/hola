@@ -360,7 +360,8 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 	envs := mapEnsure(root, "environments")
 	if mapGet(envs, in.Env) == nil {
 		set(envs, in.Env, envEntry)
-	} else if cur := mapGet(mapGet(envs, in.Env), "project_id"); cur == nil || cur.Value != in.ProjectID {
+	} else if cur := mapGet(mapGet(envs, in.Env), "project_id"); cur != nil && cur.Value != in.ProjectID {
+		// an environment without project_id (the project of the key) is kept
 		conflict("environments.%s.project_id differs from %s", in.Env, in.ProjectID)
 	}
 

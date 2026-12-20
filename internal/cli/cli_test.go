@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/holacloud/hola/internal/credentials"
 	"github.com/holacloud/hola/internal/deploy"
 	"github.com/holacloud/hola/internal/fakeplatform"
 	"github.com/holacloud/hola/internal/platform"
@@ -572,4 +573,73 @@ func TestPlatformErrorDuringApplyIsReported(t *testing.T) {
 		t.Fatalf("apply error: %s", out)
 	}
 	_ = platform.Error{}
+}
+
+// One repository, many projects: an environment without project_id deploys
+// to the project of the API key, or to $HOLA_PROJECT_ID (checked against
+// the key).
+func TestEnvironmentWithoutProjectID(t *testing.T) {
+	e := setup(t)
+	writeManifest(t, e.dir, strings.Replace(readFile(t, filepath.Join(e.dir, "hola.yaml")), "{ project_id: "+projectID+" }", "{}", 1))
+	if strings.Contains(readFile(t, filepath.Join(e.dir, "hola.yaml")), projectID) {
+		t.Fatal("the manifest still has the project id")
+	}
+	if out, _, code := e.run("validate", "--json"); code != 0 {
+		t.Fatalf("validate: %d %s", code, out)
+	}
+	t.Setenv("HOLA_PROJECT_ID", "project-other")
+	out, _, code := e.run("plan", "--json")
+	if code != ExitAuth || decode(t, out)["code"] != "project_mismatch" {
+		t.Fatalf("plan with HOLA_PROJECT_ID of another project: %d %s", code, out)
+	}
+	t.Setenv("HOLA_PROJECT_ID", "")
+	out, stderr, code := e.run("deploy", "--json")
+	if code != 0 {
+		t.Fatalf("deploy: %d %s %s", code, out, stderr)
+	}
+	if d := decode(t, out); d["project_id"] != projectID || len(e.fake.Lambdas) != 2 {
+		t.Fatalf("deploy went to %v (%d lambdas)", d["project_id"], len(e.fake.Lambdas))
+	}
+	t.Setenv("HOLA_PROJECT_ID", projectID)
+	out, _, code = e.run("plan", "--json", "--exit-code")
+	if code != 0 || decode(t, out)["project_id"] != projectID {
+		t.Fatalf("second plan: %d %s", code, out)
+	}
+	o, _, code := e.run("whoami", "--json")
+	if code != 0 || decode(t, o)["matches_env"] != true {
+		t.Fatalf("whoami: %d %s", code, o)
+	}
+	// pull into the same directory keeps the environment without project_id
+	o, s, code := e.run("pull", "--json")
+	if code != 0 || strings.Contains(readFile(t, filepath.Join(e.dir, "hola.yaml")), projectID) {
+		t.Fatalf("pull: %d %s %s\n%s", code, o, s, readFile(t, filepath.Join(e.dir, "hola.yaml")))
+	}
+}
+
+// HOLA_PROJECT_ID picks the stored key of that project (hola login of
+// several projects).
+func TestProjectIDPicksStoredKey(t *testing.T) {
+	e := setup(t)
+	writeManifest(t, e.dir, strings.Replace(readFile(t, filepath.Join(e.dir, "hola.yaml")), "{ project_id: "+projectID+" }", "{}", 1))
+	key, secret := e.fake.Key.APIKey, e.fake.Key.APISecret
+	t.Setenv("HOLA_API_KEY", "")
+	t.Setenv("HOLA_API_SECRET", "")
+	f, err := credentials.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Set(platform.DefaultDomain, credentials.Key{APIKey: key, APISecret: secret, ProjectID: projectID})
+	// a later login of another project becomes the default
+	f.Set(platform.DefaultDomain, credentials.Key{APIKey: "k2", APISecret: "s2", ProjectID: "project-two"})
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, code := e.run("plan", "--json"); code == 0 {
+		t.Fatalf("the default key (another project) should not work with the fake: %s", out)
+	}
+	t.Setenv("HOLA_PROJECT_ID", projectID)
+	out, s, code := e.run("plan", "--json")
+	if code != 0 || decode(t, out)["project_id"] != projectID {
+		t.Fatalf("plan with HOLA_PROJECT_ID: %d %s %s", code, out, s)
+	}
 }

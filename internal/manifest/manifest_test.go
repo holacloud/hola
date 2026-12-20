@@ -126,7 +126,7 @@ databases:
 	errs := strings.Join(m.Validate(), "\n")
 	for _, want := range []string{
 		"environments.Bad: invalid name",
-		"environments.Bad.project_id: required",
+		"environments.Bad.project_id: the id of a hola.cloud project",
 		"lambdas[a]: duplicated lambda name",
 		`lambdas[a].method: "FETCH"`,
 		"lambdas[a].path: must start with /",

@@ -51,8 +51,9 @@ func TestEnvDevTargetsTheRunningLocalCloud(t *testing.T) {
 	if code != ExitNetwork || decode(t, out)["code"] != "dev_not_running" {
 		t.Fatalf("not running: exit %d %s %s", code, out, stderr)
 	}
-	if _, _, code := e.run("plan", "--json"); code != ExitUsage {
-		t.Fatalf("the declared environment still needs its project id: exit %d", code)
+	// the declared environment without project id is the project of the key
+	if out, _, code := e.run("plan", "--json"); code != 0 || decode(t, out)["project_id"] != projectID {
+		t.Fatalf("the declared environment without project id: exit %d %s", code, out)
 	}
 
 	e.devState()

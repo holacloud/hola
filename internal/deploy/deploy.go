@@ -47,11 +47,14 @@ func Resolve(m *manifest.Manifest, envFlag string) (*Target, error) {
 		return nil, platform.Errorf("unknown_env", "environments: "+strings.Join(m.EnvNames(), ", "), "%v", err)
 	}
 	ep := platform.ResolveEndpoint(env.Domain)
-	creds, src, err := credentials.Resolve(ep.Domain, env.ProjectID)
+	// without project_id: $HOLA_PROJECT_ID (its stored key), else the
+	// project of the key in use (CheckIdentity fills it in)
+	projectID := env.ProjectFor()
+	creds, src, err := credentials.Resolve(ep.Domain, projectID)
 	if err != nil {
 		return nil, err
 	}
-	return &Target{Env: name, ProjectID: env.ProjectID, Endpoint: ep, KeySource: src, Client: NewClient(ep, creds), Manifest: m}, nil
+	return &Target{Env: name, ProjectID: projectID, Endpoint: ep, KeySource: src, Client: NewClient(ep, creds), Manifest: m}, nil
 }
 
 // CheckIdentity makes sure the API key belongs to the project of the

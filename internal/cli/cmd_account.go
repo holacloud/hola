@@ -27,7 +27,7 @@ func (a *App) endpointFor(c *common, domainFlag string) (platform.Endpoint, stri
 	}
 	if m, err := manifest.Load(c.manifest); err == nil {
 		if name, env, err := m.ResolveEnv(c.env); err == nil {
-			return platform.ResolveEndpoint(env.Domain), name, env.ProjectID
+			return platform.ResolveEndpoint(env.Domain), name, env.ProjectFor()
 		}
 	}
 	return platform.ResolveEndpoint(""), "", ""

@@ -77,6 +77,7 @@ project: shop                          # logical name (required)
 environments:                          # at least one
   prod: { project_id: project-... }    # domain defaults to hola.cloud
   staging: { project_id: project-..., domain: fulldump.net }
+  app: {}                              # no project_id: $HOLA_PROJECT_ID, else the project of the API key
 static:                                # optional static site from a bucket
   dir: public/                         # local directory (required)
   path: /                              # served at (default /)
@@ -109,6 +110,10 @@ schedules:                             # validated only: NOT deployed (no cron y
 
 - Resources are identified by name; paths are relative to `hola.yaml`.
 - The environment is `env` (`--env`), else `HOLA_ENV`, else the only one.
+- `project_id` is optional: without it the environment targets
+  `HOLA_PROJECT_ID` (using its stored key) or, else, the project of the API
+  key in use. One repository then deploys to any project; always read the
+  `project_id` of the plan before deploying.
   `dev`, when not declared, is the local cloud of `hola dev`.
 - Quote paths with `{...}` inside inline maps: `path: "/api/items/{id}"`.
 - Lambdas must not live under the static path: with `static.path: /`, put

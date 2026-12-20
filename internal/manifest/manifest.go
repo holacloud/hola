@@ -54,9 +54,11 @@ func (m *Manifest) Declare(key string) {
 	m.declared[key] = true
 }
 
-// Environment is one deploy target: a project of a platform domain.
+// Environment is one deploy target: a project of a platform domain. Without
+// project_id the project is $HOLA_PROJECT_ID or, else, the project of the
+// API key in use (one repository, many projects: see ProjectFor).
 type Environment struct {
-	ProjectID string `yaml:"project_id"`
+	ProjectID string `yaml:"project_id,omitempty"`
 	Domain    string `yaml:"domain,omitempty"`
 }
 
@@ -399,6 +401,18 @@ func (m *Manifest) ResolveEnv(flag string) (string, Environment, error) {
 	return name, env, nil
 }
 
+// ProjectEnvVar names the project of the environments without project_id.
+const ProjectEnvVar = "HOLA_PROJECT_ID"
+
+// ProjectFor is the project an environment targets: its project_id, else
+// $HOLA_PROJECT_ID, else "" (the project of the API key, checked later).
+func (env Environment) ProjectFor() string {
+	if env.ProjectID != "" {
+		return env.ProjectID
+	}
+	return strings.TrimSpace(os.Getenv(ProjectEnvVar))
+}
+
 // Abs returns a path of the manifest relative to its directory.
 func (m *Manifest) Abs(p string) string {
 	if filepath.IsAbs(p) {
@@ -452,8 +466,8 @@ func (m *Manifest) Validate() []string {
 		if !envNameRe.MatchString(name) {
 			add("environments.%s: invalid name (lowercase letters, digits, - and _)", name)
 		}
-		if !strings.HasPrefix(env.ProjectID, "project-") {
-			add("environments.%s.project_id: required, the id of a hola.cloud project (project-...)", name)
+		if env.ProjectID != "" && !strings.HasPrefix(env.ProjectID, "project-") {
+			add("environments.%s.project_id: the id of a hola.cloud project (project-...), or nothing to use the project of the API key", name)
 		}
 		if env.Domain != "" && (strings.Contains(env.Domain, "/") || strings.Contains(env.Domain, ":")) {
 			add("environments.%s.domain: a domain name without scheme or port (e.g. hola.cloud)", name)

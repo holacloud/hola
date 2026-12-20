@@ -65,6 +65,7 @@ project: secuenciador                 # nombre lógico (obligatorio)
 environments:                         # al menos uno
   staging: { project_id: project-..., domain: fulldump.net }
   prod:    { project_id: project-... }  # domain por defecto: hola.cloud
+  # app: {}                           # sin project_id: el proyecto de la API key
 
 static:                               # web estática servida desde un bucket
   dir: public/                        # directorio local (obligatorio)
@@ -269,6 +270,26 @@ marcador: escríbelo `$${config.x}` si es JavaScript). Un nombre desconocido
 ese. El entorno `dev`, si el manifiesto no lo declara, es la nube local de
 [`hola dev`](#nube-local-hola-dev).
 
+### Un repositorio, varios proyectos
+
+`project_id` es opcional. Un entorno sin él (`prod: {}`) despliega en el
+proyecto de `HOLA_PROJECT_ID` si está definida y, si no, en el de la API key
+que se use (`HOLA_API_KEY`, o la última de `hola login` para ese dominio). Así
+el mismo `hola.yaml`, sin ids, sirve para cualquier proyecto: clonar, `hola
+login` con una key del proyecto nuevo y `hola deploy`.
+
+```sh
+hola login                                  # key del proyecto 1 (queda por defecto)
+hola deploy
+hola login                                  # key del proyecto 2 (ahora es la de por defecto)
+hola deploy
+HOLA_PROJECT_ID=project-<1> hola deploy     # vuelve al proyecto 1 con su key guardada
+```
+
+`hola plan`/`deploy` imprimen el proyecto de destino y, en un terminal,
+`deploy` pide confirmación con su id. Con `project_id` (o `HOLA_PROJECT_ID`)
+una key de otro proyecto falla con `project_mismatch`.
+
 ## Comandos
 
 Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
@@ -468,6 +489,7 @@ Un agente puede lanzar `hola dev --json` en segundo plano, esperar al evento
 |---|---|
 | `HOLA_API_KEY`, `HOLA_API_SECRET` | API key del proyecto; tienen prioridad sobre `credentials.json`. |
 | `HOLA_ENV` | Entorno por defecto. |
+| `HOLA_PROJECT_ID` | Proyecto de los entornos sin `project_id` (elige su key guardada; sin ella, el de la API key). |
 | `HOLA_DOMAIN` | Dominio de la plataforma (sustituye al del manifiesto; para pruebas locales). |
 | `HOLA_PLATFORM_SCHEME` | `https` (por defecto) o `http`. |
 | `HOLA_PLATFORM_PORT` | Puerto de Glue (por defecto, ninguno). |
