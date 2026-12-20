@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,6 +72,9 @@ type Fake struct {
 	// deployment fail.
 	RunAPI      bool
 	FailDeploys bool
+	// ConfigAPI enables the project config and secrets endpoints of the
+	// Projects API (Glue with project config). When false they answer 404.
+	ConfigAPI bool
 
 	mu        sync.Mutex
 	seq       int
@@ -78,6 +82,11 @@ type Fake struct {
 	Databases []*Database
 	Buckets   []*Bucket
 	Routers   []json.RawMessage
+	// Project config and secrets (Glue). Secret values are kept so tests
+	// can check what was stored; the fake never returns them.
+	Config        map[string]string
+	Secrets       map[string]string
+	ConfigUpdated map[string]time.Time // "config/K" or "secrets/N" -> updated_at
 	// run: services, registry blobs (by digest) and manifests (repo:ref)
 	RunServices []*RunService
 	Blobs       map[string][]byte
@@ -91,13 +100,17 @@ type Fake struct {
 // New starts a fake platform for a project with one host.
 func New(projectID string) *Fake {
 	f := &Fake{
-		ProjectID:   projectID,
-		Key:         platform.Credentials{APIKey: "key-" + projectID, APISecret: "secret"},
-		ProjectsAPI: true,
-		RunAPI:      true,
-		Blobs:       map[string][]byte{},
-		Manifests:   map[string]storedManifest{},
-		logCh:       make(chan struct{}, 1),
+		ProjectID:     projectID,
+		Key:           platform.Credentials{APIKey: "key-" + projectID, APISecret: "secret"},
+		ProjectsAPI:   true,
+		RunAPI:        true,
+		ConfigAPI:     true,
+		Config:        map[string]string{},
+		Secrets:       map[string]string{},
+		ConfigUpdated: map[string]time.Time{},
+		Blobs:         map[string][]byte{},
+		Manifests:     map[string]storedManifest{},
+		logCh:         make(chan struct{}, 1),
 	}
 	f.Routers = []json.RawMessage{json.RawMessage(`{"type":"","hosts":[{"name":"app-1.` + Domain + `","verified":true,"creation_timestamp":1}],"config":null}`)}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -637,10 +650,83 @@ func (f *Fake) serveProjects(w http.ResponseWriter, r *http.Request, body []byte
 		}
 		f.Routers = in.Routers
 		writeJSON(w, 200, map[string]any{"id": f.ProjectID, "routers": f.Routers})
+	case r.URL.Path == base+"/config" || strings.HasPrefix(r.URL.Path, base+"/config/") || strings.HasPrefix(r.URL.Path, base+"/secrets/"):
+		f.serveProjectConfig(w, r, body, strings.TrimPrefix(r.URL.Path, base+"/"))
 	case strings.HasPrefix(r.URL.Path, "/v0/projects/"):
 		writeJSON(w, 403, map[string]any{"error": map[string]string{"name": "Forbidden", "message": "not owner"}})
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+// glueError is the error body of Glue's Projects API for holaidentity
+// errors: {"error": {"code", "message", "hint"}}.
+func glueError(w http.ResponseWriter, status int, code, msg, hint string) {
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg, "hint": hint}})
+}
+
+var projectNameRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
+
+// serveProjectConfig answers /v0/projects/{id}/config[/K] and /secrets/N
+// like Glue (f.mu held). rest is "config", "config/K" or "secrets/N".
+func (f *Fake) serveProjectConfig(w http.ResponseWriter, r *http.Request, body []byte, rest string) {
+	if !f.ConfigAPI {
+		boxError(w, 404, "", "resource not found")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if rest == "config" {
+		if r.Method != "GET" {
+			boxError(w, 405, "", "method not allowed")
+			return
+		}
+		cfg := map[string]any{}
+		for k, v := range f.Config {
+			cfg[k] = map[string]any{"value": v, "updated_at": f.ConfigUpdated["config/"+k]}
+		}
+		sec := map[string]any{}
+		for k := range f.Secrets {
+			sec[k] = map[string]any{"updated_at": f.ConfigUpdated["secrets/"+k]}
+		}
+		writeJSON(w, 200, map[string]any{"config": cfg, "secrets": sec})
+		return
+	}
+	kind, name, _ := strings.Cut(rest, "/")
+	store, label := f.Config, "config"
+	if kind == "secrets" {
+		store, label = f.Secrets, "secret"
+	}
+	if !projectNameRe.MatchString(name) {
+		glueError(w, 400, "invalid_"+label+"_name", "invalid "+label+" name", "names match ^[A-Z_][A-Z0-9_]{0,63}$")
+		return
+	}
+	switch r.Method {
+	case "PUT":
+		var in struct {
+			Value *string `json:"value"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil || in.Value == nil {
+			glueError(w, 400, "value_required", `the body must be {"value": "<string>"}`, "")
+			return
+		}
+		store[name] = *in.Value
+		now := time.Now().UTC()
+		f.ConfigUpdated[kind+"/"+name] = now
+		out := map[string]any{"name": name, "updated_at": now}
+		if kind == "config" {
+			out["value"] = *in.Value
+		}
+		writeJSON(w, 200, out)
+	case "DELETE":
+		if _, ok := store[name]; !ok {
+			glueError(w, 404, label+"_not_found", label+" "+name+" is not set", "")
+			return
+		}
+		delete(store, name)
+		delete(f.ConfigUpdated, kind+"/"+name)
+		w.WriteHeader(204)
+	default:
+		boxError(w, 405, "", "method not allowed")
 	}
 }
 

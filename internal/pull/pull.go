@@ -69,7 +69,8 @@ type Remote struct {
 
 	Buckets    []string             // buckets other than the static one
 	Containers []manifest.Container // run services of the project
-	Secrets    []string             // names of the secrets of the containers
+	Config     map[string]string    // project config (Glue)
+	Secrets    []string             // names of the project secrets (Glue)
 }
 
 // Pull reads the project and writes hola.yaml + files under in.Dir.
@@ -310,8 +311,12 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 			Lambdas:      r.Lambdas,
 			Databases:    r.Databases,
 			Buckets:      r.Buckets,
+			Config:       r.Config,
 			Secrets:      r.Secrets,
 			Containers:   r.Containers,
+		}
+		if len(m.Config) == 0 {
+			m.Config = nil
 		}
 		data, err := manifest.Marshal(m)
 		if err != nil {
@@ -355,7 +360,8 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 	envs := mapEnsure(root, "environments")
 	if mapGet(envs, in.Env) == nil {
 		set(envs, in.Env, envEntry)
-	} else if cur := mapGet(mapGet(envs, in.Env), "project_id"); cur == nil || cur.Value != in.ProjectID {
+	} else if cur := mapGet(mapGet(envs, in.Env), "project_id"); cur != nil && cur.Value != in.ProjectID {
+		// an environment without project_id (the project of the key) is kept
 		conflict("environments.%s.project_id differs from %s", in.Env, in.ProjectID)
 	}
 
@@ -475,6 +481,24 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 	}
 	appendNames("buckets", r.Buckets)
 	appendNames("secrets", r.Secrets)
+
+	// config: project values, added when missing
+	if len(r.Config) > 0 {
+		cfg := mapEnsure(root, "config")
+		for _, k := range manifest.SortedKeys(r.Config) {
+			cur := mapGet(cfg, k)
+			switch {
+			case cur == nil:
+				set(cfg, k, r.Config[k])
+			case cur.Value != r.Config[k]:
+				if in.Force {
+					set(cfg, k, r.Config[k])
+				} else {
+					conflict("config.%s differs from the project", k)
+				}
+			}
+		}
+	}
 
 	// containers: the source (build, image, tag) of an existing entry is kept
 	if len(r.Containers) > 0 {

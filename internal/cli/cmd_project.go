@@ -80,7 +80,7 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 	}
 	if *projectID == "" {
 		*projectID = `""`
-		note = "   # TODO: id of a hola.cloud project (console > project)"
+		note = "   # empty: the project of your API key (hola login) or $HOLA_PROJECT_ID"
 	}
 	if *domain != "" {
 		note += "\n    domain: " + *domain
@@ -241,7 +241,7 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	s := p.Summary
 	a.printf("%d to create, %d to update, %d to delete, %d unchanged, %d orphans\n", s[plan.Create], s[plan.Update], s[plan.Delete], s[plan.Noop], s[plan.Orphan])
 	if s[plan.Missing] > 0 {
-		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses to start containers without them)\n", s[plan.Missing])
+		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses until they are set)\n", s[plan.Missing])
 	}
 	for _, w := range p.Warnings {
 		a.warnf("%s", w)
@@ -396,10 +396,10 @@ func (a *App) cmdPull(ctx context.Context, args []string) error {
 		if err != nil {
 			return platform.Errorf("unknown_env", "", "%v", err)
 		}
-		in.Env, in.ProjectID = name, env.ProjectID
+		in.Env, in.ProjectID = name, env.ProjectFor()
 		ep := platform.ResolveEndpoint(env.Domain)
 		in.Domain = env.Domain
-		creds, _, err := credentials.Resolve(ep.Domain, env.ProjectID)
+		creds, _, err := credentials.Resolve(ep.Domain, in.ProjectID)
 		if err != nil {
 			return err
 		}

@@ -114,17 +114,17 @@ func TestSectionsDeploy(t *testing.T) {
 	ch := changesOf(t, out)
 	for k, want := range map[string]string{
 		"bucket uploads": "create", "container api": "create", "container worker": "create",
-		"secret api/API_TOKEN": "missing", "secret worker/API_TOKEN": "missing", "schedule nightly": "skip", "lambda hello": "create", "routers routers": "update",
+		"secret API_TOKEN": "missing", "config GREETING": "create", "config MODE": "create", "schedule nightly": "skip", "lambda hello": "create", "routers routers": "update",
 	} {
 		if ch[k] != want {
 			t.Fatalf("%s: %q, want %q\n%s", k, ch[k], want, out)
 		}
 	}
-	if s := decode(t, out)["summary"].(map[string]any); s["missing"] != 2.0 {
+	if s := decode(t, out)["summary"].(map[string]any); s["missing"] != 1.0 {
 		t.Fatalf("summary: %v", s)
 	}
 
-	// deploy refuses to start containers without their secrets, before any change
+	// deploy refuses to run without the secrets, before any change
 	f.ResetCalls()
 	out, _, code = e.run("deploy", "--json")
 	if code != ExitUsage || !strings.Contains(out, "missing_secrets") || !strings.Contains(out, "API_TOKEN") {
@@ -139,18 +139,18 @@ func TestSectionsDeploy(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("secrets set: %d %s %s", code, o1, e1)
 	}
-	if got := f.RunServiceByName("api").Secrets["API_TOKEN"]; got != secretValue {
-		t.Fatalf("stored secret: %q", got)
+	if got := f.Secrets["API_TOKEN"]; got != secretValue {
+		t.Fatalf("stored project secret: %q", got)
 	}
-	if got := f.RunServiceByName("worker").Secrets["API_TOKEN"]; got != secretValue {
-		t.Fatalf("stored secret (worker): %q", got)
+	if calls := f.MutatingCalls(); len(calls) != 1 || !strings.Contains(calls[0], "PUT projects /v0/projects/"+projectID+"/secrets/API_TOKEN") {
+		t.Fatalf("secrets set calls: %v", calls)
 	}
 	t.Setenv("MY_TOKEN", "other")
 	if _, s, code := e.run("secrets", "set", "NOPE", "--from-env", "MY_TOKEN"); code != ExitUsage || !strings.Contains(s, "unknown_secret") && !strings.Contains(s, "not in secrets") {
 		t.Fatalf("unknown secret: %d %s", code, s)
 	}
 	o2, _, _ := e.run("secrets", "list", "--json")
-	if !strings.Contains(o2, `"api":"present"`) && !strings.Contains(o2, `"api": "present"`) {
+	if l := decode(t, o2)["secrets"].([]any); len(l) != 1 || l[0].(map[string]any)["status"] != "present" || l[0].(map[string]any)["name"] != "API_TOKEN" {
 		t.Fatalf("secrets list: %s", o2)
 	}
 
@@ -171,6 +171,10 @@ func TestSectionsDeploy(t *testing.T) {
 	}
 	if uploads == "" || len(f.Lambdas) != 1 || f.Lambdas[0].Code != strings.NewReplacer("${config.GREETING}", "hola", "${bucket.uploads}", uploads).Replace(helloJS) {
 		t.Fatalf("bucket %q, lambdas %+v", uploads, f.Lambdas)
+	}
+	// project config in Glue
+	if f.Config["GREETING"] != "hola" || f.Config["MODE"] != "prod" || len(f.Config) != 2 {
+		t.Fatalf("project config: %v", f.Config)
 	}
 	// containers: config, env, image
 	api := f.RunServiceByName("api")
@@ -209,7 +213,7 @@ func TestSectionsDeploy(t *testing.T) {
 	writeManifest(t, e.dir, strings.Replace(sectionsManifest, "GREETING: hola", "GREETING: hello", 1))
 	out, _, _ = e.run("plan", "--json")
 	ch = changesOf(t, out)
-	if ch["container api"] != "update" || ch["container worker"] != "update" || ch["lambda hello"] != "update" || !strings.Contains(out, "env ~GREETING") {
+	if ch["config GREETING"] != "update" || ch["container api"] != "update" || ch["container worker"] != "update" || ch["lambda hello"] != "update" || !strings.Contains(out, "env ~GREETING") {
 		t.Fatalf("config change plan: %s", out)
 	}
 	f.ResetCalls()
@@ -225,6 +229,31 @@ func TestSectionsDeploy(t *testing.T) {
 		t.Fatalf("api redeploy: %+v", api.Deployments)
 	}
 
+	if f.Config["GREETING"] != "hello" {
+		t.Fatalf("project config after the change: %v", f.Config)
+	}
+
+	// a secret changed in Glue after the deployment redeploys the containers
+	// (run reads it at deploy), not the lambdas (hola.secret reads it live)
+	if _, s, code := e.runStdin("new-"+secretValue, "secrets", "set", "API_TOKEN"); code != 0 {
+		t.Fatal(s)
+	}
+	out, _, _ = e.run("plan", "--json")
+	ch = changesOf(t, out)
+	if ch["container api"] != "update" || ch["container worker"] != "update" || ch["lambda hello"] != "noop" || ch["secret API_TOKEN"] != "noop" || !strings.Contains(out, "project config or secrets changed") {
+		t.Fatalf("secret change plan: %s", out)
+	}
+	noSecret(t, out)
+	if out, s, code := e.run("deploy", "--json"); code != 0 {
+		t.Fatalf("deploy secret change: %s %s", out, s)
+	}
+	if len(api.Deployments) != 3 {
+		t.Fatalf("secret change redeploy: %+v", api.Deployments)
+	}
+	if _, _, code := e.run("plan", "--exit-code"); code != 0 {
+		t.Fatalf("plan after the secret redeploy: %d", code)
+	}
+
 	// a change in the build directory builds and pushes a new image
 	os.WriteFile(filepath.Join(e.dir, "svc", "app"), []byte("v2"), 0o644)
 	out, _, _ = e.run("plan", "--json")
@@ -234,7 +263,7 @@ func TestSectionsDeploy(t *testing.T) {
 	if out, s, code := e.run("deploy", "--json"); code != 0 {
 		t.Fatalf("deploy build: %s %s", out, s)
 	}
-	if len(api.Deployments) != 3 || api.Deployments[2].Reference == api.Deployments[1].Reference || len(fd.Exports) != 3 {
+	if len(api.Deployments) != 4 || api.Deployments[3].Reference == api.Deployments[2].Reference || len(fd.Exports) != 3 {
 		t.Fatalf("new image: %+v %d", api.Deployments, len(fd.Exports))
 	}
 	if _, _, code := e.run("plan", "--exit-code"); code != 0 {
@@ -273,6 +302,8 @@ func TestSectionsPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.SetRunSecrets(ctx, projectID+"/api", map[string]string{"OLD_TOKEN": "x"})
+	c.SetProjectConfig(ctx, projectID, "OLD_KEY", "x")
+	c.SetProjectSecret(ctx, projectID, "OLD_SECRET", "x")
 	proj, _ := c.GetProject(ctx, projectID)
 	legacyRouter := json.RawMessage(`{"type":"container","hosts":[{"name":"app-1.hola.test","verified":true}],"paths":["/legacy"],"config":{"service":"legacy"}}`)
 	if _, err := c.PatchRouters(ctx, projectID, append(proj.Routers, legacyRouter)); err != nil {
@@ -281,7 +312,7 @@ func TestSectionsPrune(t *testing.T) {
 
 	out, _, _ := e.run("plan", "--json")
 	ch := changesOf(t, out)
-	for k, want := range map[string]string{"bucket old-empty": "orphan", "bucket old-full": "orphan", "container legacy": "orphan", "secret api/OLD_TOKEN": "orphan", "container api": "update"} {
+	for k, want := range map[string]string{"bucket old-empty": "orphan", "bucket old-full": "orphan", "container legacy": "orphan", "secret api/OLD_TOKEN": "orphan", "config OLD_KEY": "orphan", "secret OLD_SECRET": "orphan", "container api": "update"} {
 		if ch[k] != want {
 			t.Fatalf("%s: %q want %q\n%s", k, ch[k], want, out)
 		}
@@ -314,6 +345,9 @@ func TestSectionsPrune(t *testing.T) {
 	if _, ok := f.RunServiceByName("api").Secrets["OLD_TOKEN"]; ok {
 		t.Fatal("orphan secret not deleted")
 	}
+	if _, ok := f.Config["OLD_KEY"]; ok || f.Secrets["OLD_SECRET"] != "" || f.Secrets["API_TOKEN"] == "" || f.Config["GREETING"] == "" {
+		t.Fatalf("project config after prune: %v %v", f.Config, len(f.Secrets))
+	}
 	out, _, _ = e.run("plan", "--prune", "--json")
 	ch = changesOf(t, out)
 	if ch["bucket old-full"] != "orphan" || !strings.Contains(out, `"no_prune": true`) || ch["container legacy"] != "" || ch["container api"] != "noop" {
@@ -325,7 +359,7 @@ func TestSectionsPrune(t *testing.T) {
 	// manifests without buckets/containers keys never report those orphans
 	writeManifest(t, e.dir, "project: shop\nenvironments:\n  prod: { project_id: "+projectID+" }\n")
 	out, _, _ = e.run("plan", "--json")
-	if strings.Contains(out, "old-full") || strings.Contains(out, "legacy") {
+	if strings.Contains(out, "old-full") || strings.Contains(out, "legacy") || strings.Contains(out, "GREETING") {
 		t.Fatalf("undeclared sections reported orphans: %s", out)
 	}
 }
@@ -496,8 +530,11 @@ func TestMCPSections(t *testing.T) {
 		t.Fatalf("containers: %v", r)
 	}
 	c := cs[0].(map[string]any)
-	if c["name"] != "api" || c["status"] != "running" || !strings.Contains(jsonString(c["env_keys"]), "DB_PASSWORD") || jsonString(c["secrets"]) != `["API_TOKEN"]` {
+	if c["name"] != "api" || c["status"] != "running" || !strings.Contains(jsonString(c["env_keys"]), "DB_PASSWORD") || jsonString(c["secrets"]) != `[]` {
 		t.Fatalf("container view: %v", c)
+	}
+	if jsonString(r["secrets"]) != `["API_TOKEN"]` || jsonString(r["config_keys"]) != `["MODE"]` {
+		t.Fatalf("project config view: %v %v", r["secrets"], r["config_keys"])
 	}
 	if !strings.Contains(jsonString(r["routers"]), `"service":"api"`) {
 		t.Fatalf("container router config: %v", r["routers"])
@@ -543,5 +580,69 @@ func TestExampleTablon(t *testing.T) {
 	}
 	if _, _, code := e.run("plan", "--exit-code"); code != 0 {
 		t.Fatalf("second plan: %d", code)
+	}
+}
+
+// Project config and secrets live in Glue: lambdas-only projects use them
+// too, unset deletes the project secret, and an old Glue without the
+// endpoints gets a clear error.
+func TestProjectConfigAndSecrets(t *testing.T) {
+	e, _ := setupSections(t)
+	f := e.fake
+	f.RunAPI = false // secrets without containers never need run
+	writeManifest(t, e.dir, `project: shop
+environments:
+  prod: { project_id: `+projectID+` }
+lambdas:
+  - { name: hello, method: GET, path: /api/hello, file: api/hello.js }
+buckets: [uploads]
+config: { GREETING: hola }
+secrets: [API_TOKEN]
+`)
+	if out, _, code := e.run("validate", "--json"); code != 0 || strings.Contains(out, "only containers") {
+		t.Fatalf("validate: %s", out)
+	}
+	if out, _, code := e.run("deploy", "--json"); code != ExitUsage || !strings.Contains(out, "missing_secrets") {
+		t.Fatalf("deploy without the secret: %d %s", code, out)
+	}
+	o1, e1, code := e.runStdin(secretValue, "secrets", "set", "API_TOKEN")
+	if code != 0 || f.Secrets["API_TOKEN"] != secretValue {
+		t.Fatalf("set: %d %s %s", code, o1, e1)
+	}
+	o2, e2, code := e.run("deploy", "--json")
+	if code != 0 || f.Config["GREETING"] != "hola" {
+		t.Fatalf("deploy: %d %s %s", code, o2, e2)
+	}
+	o3, _, _ := e.run("secrets", "list")
+	if !strings.Contains(o3, "API_TOKEN") || !strings.Contains(o3, "present") {
+		t.Fatalf("list: %s", o3)
+	}
+	o4, e4, code := e.run("secrets", "unset", "API_TOKEN", "--json")
+	if code != 0 || len(f.Secrets) != 0 || decode(t, o4)["deleted"] != true {
+		t.Fatalf("unset: %d %s %s", code, o4, e4)
+	}
+	o5, _, code := e.run("secrets", "unset", "API_TOKEN", "--json")
+	if code != 0 || decode(t, o5)["deleted"] != false {
+		t.Fatalf("unset twice: %d %s", code, o5)
+	}
+	if _, s, code := e.runStdin("lower", "secrets", "set", "api_token"); code == 0 {
+		t.Fatalf("lowercase name accepted: %s", s)
+	}
+	noSecret(t, o1, e1, o2, e2, o3, o4, e4, o5)
+
+	// an old Glue without project config
+	f.ConfigAPI = false
+	out, _, code := e.run("plan", "--json")
+	if code == 0 || !strings.Contains(out, "project config") || !strings.Contains(out, "update Glue") {
+		t.Fatalf("old glue: %d %s", code, out)
+	}
+	if o, s, code := e.runStdin(secretValue, "secrets", "set", "API_TOKEN", "--json"); code == 0 || !strings.Contains(o+s, "secrets_unavailable") {
+		t.Fatalf("old glue secrets set: %d %s %s", code, o, s)
+	}
+	// manifests without config/secrets keep working on an old Glue
+	os.WriteFile(filepath.Join(e.dir, "api", "hello.js"), []byte(`write("hi");`), 0o644)
+	writeManifest(t, e.dir, "project: shop\nenvironments:\n  prod: { project_id: "+projectID+" }\nlambdas:\n  - { name: hello, method: GET, path: /api/hello, file: api/hello.js }\nbuckets: [uploads]\n")
+	if out, s, code := e.run("plan", "--json"); code != 0 {
+		t.Fatalf("plan without config on an old glue: %d %s %s", code, out, s)
 	}
 }

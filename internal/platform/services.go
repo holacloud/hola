@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"time"
 )
 
 // ---- identity (lambdas /me) ----
@@ -280,6 +281,88 @@ func (c *Client) PatchRouters(ctx context.Context, id string, routers []json.Raw
 	var out Project
 	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodPatch, Path: "/v0/projects/" + url.PathEscape(id) + "/routers", Body: map[string]any{"routers": routers}}, &out)
 	return &out, err
+}
+
+// ---- project config and secrets (Glue) ----
+
+// ConfigValue is a project config entry.
+type ConfigValue struct {
+	Value     string    `json:"value"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// SecretInfo is a project secret: Glue never returns its value.
+type SecretInfo struct {
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ProjectConfig is GET /v0/projects/{id}/config.
+type ProjectConfig struct {
+	Config  map[string]ConfigValue `json:"config"`
+	Secrets map[string]SecretInfo  `json:"secrets"`
+}
+
+// LastUpdate is the newest updated_at of config and secrets (zero when
+// empty).
+func (pc *ProjectConfig) LastUpdate() time.Time {
+	var t time.Time
+	if pc == nil {
+		return t
+	}
+	for _, v := range pc.Config {
+		if v.UpdatedAt.After(t) {
+			t = v.UpdatedAt
+		}
+	}
+	for _, v := range pc.Secrets {
+		if v.UpdatedAt.After(t) {
+			t = v.UpdatedAt
+		}
+	}
+	return t
+}
+
+func projectConfigPath(projectID, kind, name string) string {
+	p := "/v0/projects/" + url.PathEscape(projectID) + "/" + kind
+	if name != "" {
+		p += "/" + url.PathEscape(name)
+	}
+	return p
+}
+
+func (c *Client) GetProjectConfig(ctx context.Context, projectID string) (*ProjectConfig, error) {
+	out := ProjectConfig{}
+	if _, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodGet, Path: projectConfigPath(projectID, "config", "")}, &out); err != nil {
+		return nil, err
+	}
+	if out.Config == nil {
+		out.Config = map[string]ConfigValue{}
+	}
+	if out.Secrets == nil {
+		out.Secrets = map[string]SecretInfo{}
+	}
+	return &out, nil
+}
+
+func (c *Client) SetProjectConfig(ctx context.Context, projectID, name, value string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodPut, Path: projectConfigPath(projectID, "config", name), Body: map[string]string{"value": value}}, nil)
+	return err
+}
+
+func (c *Client) DeleteProjectConfig(ctx context.Context, projectID, name string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodDelete, Path: projectConfigPath(projectID, "config", name)}, nil)
+	return err
+}
+
+// SetProjectSecret stores a secret value (write-only: never read back).
+func (c *Client) SetProjectSecret(ctx context.Context, projectID, name, value string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodPut, Path: projectConfigPath(projectID, "secrets", name), Body: map[string]string{"value": value}}, nil)
+	return err
+}
+
+func (c *Client) DeleteProjectSecret(ctx context.Context, projectID, name string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodDelete, Path: projectConfigPath(projectID, "secrets", name)}, nil)
+	return err
 }
 
 // ---- instantlogs ----

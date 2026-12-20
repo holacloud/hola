@@ -36,8 +36,9 @@ const (
 	ResIndex      = "index"
 	ResBucket     = "bucket"
 	ResFile       = "file"
-	ResLambda     = "lambda"
+	ResConfig     = "config"
 	ResSecret     = "secret"
+	ResLambda     = "lambda"
 	ResContainer  = "container"
 	ResSchedule   = "schedule"
 	ResRouters    = "routers"
@@ -68,11 +69,14 @@ type Plan struct {
 	Warnings  []string          `json:"warnings"`
 
 	ids *IDs
-	// blocked lists the containers that would be deployed without some of
-	// their secrets: Apply refuses.
+	// blocked lists the secrets declared without a value in Glue: Apply
+	// refuses.
 	blocked []string
 	opts    Options
 	config  map[string]string
+	// configChanged is true when the plan changes the project config or
+	// secrets: running containers are redeployed to get them.
+	configChanged bool
 	// pruned are the orphan containers --prune stops: their container
 	// routers are removed too.
 	pruned []string
@@ -135,6 +139,7 @@ func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Pla
 		return nil, err
 	}
 	p.planBuckets(c, m, st)
+	p.planConfig(c, m, st)
 	if err := p.planLambdas(c, m, st, o.Env); err != nil {
 		return nil, err
 	}
@@ -149,8 +154,21 @@ func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Pla
 	return p, nil
 }
 
-// Blocked returns why the plan can not be applied: containers to deploy
-// without the value of some of their secrets.
+// SkipContainers lists the containers of the manifest as skipped (the target
+// does not run them), with a warning.
+func (p *Plan) SkipContainers(m *manifest.Manifest, reason string) {
+	if len(m.Containers) == 0 {
+		return
+	}
+	for _, c := range m.Containers {
+		p.add(&Change{Resource: ResContainer, Name: c.Name, Action: Skip, Detail: "not deployed: " + reason})
+	}
+	p.warn("%d containers not deployed: %s", len(m.Containers), reason)
+	p.summarize()
+}
+
+// Blocked returns why the plan can not be applied: secrets of hola.yaml
+// without a value in the project.
 func (p *Plan) Blocked() error {
 	if len(p.blocked) == 0 {
 		return nil

@@ -15,6 +15,9 @@ import (
 
 var (
 	envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// projectNameRe is the format of project config and secret names in
+	// Glue.
+	projectNameRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 	// run repository component (lowercase, no leading/trailing separator)
 	containerNameRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 	// docker tag syntax
@@ -36,6 +39,12 @@ func (m *Manifest) BucketNames() []string {
 	}
 	return out
 }
+
+// Limits of the project config and secrets in Glue.
+const (
+	MaxProjectEntries = 200
+	MaxProjectValue   = 32 << 10
+)
 
 // ConfigKeys returns the keys of config, sorted.
 func (m *Manifest) ConfigKeys() []string { return SortedKeys(m.Config) }
@@ -189,8 +198,11 @@ func (m *Manifest) validateSections() []string {
 	// config and secrets
 	for _, k := range m.ConfigKeys() {
 		p := "config." + k
-		if !envKeyRe.MatchString(k) {
-			add(p, "invalid name (letters, digits and _, not starting with a digit)")
+		if !projectNameRe.MatchString(k) {
+			add(p, "invalid name (uppercase letters, digits and _, not starting with a digit, at most 64)")
+		}
+		if len(m.Config[k]) > MaxProjectValue {
+			add(p, "the value is larger than %d bytes", MaxProjectValue)
 		}
 		if reservedEnv(k) {
 			add(p, "HOLA_* names are reserved for the platform")
@@ -199,8 +211,8 @@ func (m *Manifest) validateSections() []string {
 	seen = map[string]bool{}
 	for i, s := range m.Secrets {
 		p := fmt.Sprintf("secrets[%d]", i)
-		if !envKeyRe.MatchString(s) {
-			add(p, "invalid secret name %q (letters, digits and _, not starting with a digit)", s)
+		if !projectNameRe.MatchString(s) {
+			add(p, "invalid secret name %q (uppercase letters, digits and _, not starting with a digit, at most 64)", s)
 		}
 		if reservedEnv(s) {
 			add(p, "HOLA_* names are reserved for the platform")
@@ -213,8 +225,11 @@ func (m *Manifest) validateSections() []string {
 			add(p, "%q is also in config: a name is either config or a secret", s)
 		}
 	}
-	if len(m.Secrets) > 0 && len(m.Containers) == 0 {
-		m.Warnings = appendOnce(m.Warnings, "secrets: only containers receive secrets (lambdas have no environment); the manifest has no containers")
+	if len(m.Config) > MaxProjectEntries {
+		add("config", "at most %d entries", MaxProjectEntries)
+	}
+	if len(m.Secrets) > MaxProjectEntries {
+		add("secrets", "at most %d names", MaxProjectEntries)
 	}
 
 	// containers

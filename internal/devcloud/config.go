@@ -93,8 +93,11 @@ func LayoutFor(projectDir string) Layout {
 
 func (l Layout) StateFile() string   { return filepath.Join(l.Root, "state.json") }
 func (l Layout) SecretsFile() string { return filepath.Join(l.Root, "secrets.json") }
-func (l Layout) DataDir() string     { return filepath.Join(l.Root, "data") }
-func (l Layout) LogsDir() string     { return filepath.Join(l.Root, "logs") }
+
+// SecretsKeyFile is Glue's project secrets encryption key (0600).
+func (l Layout) SecretsKeyFile() string { return filepath.Join(l.Root, "secrets.key") }
+func (l Layout) DataDir() string        { return filepath.Join(l.Root, "data") }
+func (l Layout) LogsDir() string        { return filepath.Join(l.Root, "logs") }
 func (l Layout) Data(name string) string {
 	return filepath.Join(l.DataDir(), name)
 }

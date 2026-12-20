@@ -21,16 +21,19 @@ import (
 
 const secretsUsage = `Usage:
   hola secrets set <NAME> [--from-env VAR]   store the value of a secret (stdin, or the variable VAR)
-  hola secrets list                          secrets of hola.yaml: present or missing per container
-  hola secrets unset <NAME>                  delete a secret from every container of hola.yaml
+  hola secrets list                          secrets of the project: present or missing (names only)
+  hola secrets unset <NAME>                  delete a secret of the project
 
-Secret values never live in hola.yaml, in the plan or in any output: run
-stores them per container (they are injected as environment variables at
-the next deployment). NAME must be listed in secrets: of hola.yaml.
+Secret values never live in hola.yaml, in the plan or in any output. Glue
+stores them per project, encrypted, write-only: lambdas read them with
+hola.secret("NAME") (within 30 s), containers get them as environment
+variables at their next deployment (hola deploy). NAME must be listed in
+secrets: of hola.yaml.
 Common flags: --json, --env <name>, -m <hola.yaml>.
 `
 
-const maxSecretSize = 64 << 10
+// maxSecretSize is Glue's limit for a value (32 KiB).
+const maxSecretSize = 32 << 10
 
 func (a *App) cmdSecrets(ctx context.Context, args []string) error {
 	var c common
@@ -82,9 +85,6 @@ func (a *App) cmdSecrets(ctx context.Context, args []string) error {
 		return err
 	}
 	m := t.Manifest
-	if len(m.Containers) == 0 {
-		return platform.Errorf("no_containers", "add containers to hola.yaml: lambdas have no environment, so secrets are only for containers", "hola.yaml has no containers")
-	}
 	switch sub {
 	case "set":
 		name := names[0]
@@ -152,76 +152,68 @@ func (a *App) secretValue(name, fromEnv string) (string, error) {
 }
 
 func (a *App) secretsSet(ctx context.Context, t *deploy.Target, name, value string) error {
-	var done []string
-	for _, ct := range t.Manifest.Containers {
-		repo := plan.Repository(t.ProjectID, ct.Name)
-		if _, err := t.Client.GetRunService(ctx, repo); platform.IsStatus(err, 404) {
-			// the service is created empty; hola deploy pushes its image
-			if err := t.Client.CreateRunService(ctx, repo); err != nil && !platform.IsStatus(err, 409) {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-		if err := t.Client.SetRunSecrets(ctx, repo, map[string]string{name: value}); err != nil {
-			return err
-		}
-		done = append(done, ct.Name)
+	if err := t.Client.SetProjectSecret(ctx, t.ProjectID, name, value); err != nil {
+		return secretsError(err)
 	}
 	if a.json {
-		a.emitJSON(map[string]any{"secret": name, "containers": done, "stored": true})
+		a.emitJSON(map[string]any{"secret": name, "project_id": t.ProjectID, "stored": true})
 		return nil
 	}
-	a.printf("Stored %s for %s. hola deploy restarts the containers with it.\n", name, strings.Join(done, ", "))
+	a.printf("Stored %s in project %s. Lambdas read it with hola.secret(%q); containers get it at the next hola deploy.\n", name, t.ProjectID, name)
 	return nil
 }
 
 func (a *App) secretsUnset(ctx context.Context, t *deploy.Target, name string) error {
-	var done []string
-	for _, ct := range t.Manifest.Containers {
-		repo := plan.Repository(t.ProjectID, ct.Name)
-		svc, err := t.Client.GetRunService(ctx, repo)
-		if platform.IsStatus(err, 404) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !contains(svc.SecretEnv, name) {
-			continue
-		}
-		if err := t.Client.DeleteRunSecret(ctx, repo, name); err != nil {
-			return err
-		}
-		done = append(done, ct.Name)
+	err := t.Client.DeleteProjectSecret(ctx, t.ProjectID, name)
+	deleted := err == nil
+	if platform.IsStatus(err, 404) && platform.AsError(err).Code == "secret_not_found" {
+		err = nil
 	}
-	if done == nil {
-		done = []string{}
+	if err != nil {
+		return secretsError(err)
 	}
 	if a.json {
-		a.emitJSON(map[string]any{"secret": name, "containers": done, "deleted": len(done) > 0})
+		a.emitJSON(map[string]any{"secret": name, "project_id": t.ProjectID, "deleted": deleted})
 		return nil
 	}
-	if len(done) == 0 {
-		a.printf("%s is not stored in any container.\n", name)
+	if !deleted {
+		a.printf("%s is not stored in project %s.\n", name, t.ProjectID)
 		return nil
 	}
-	a.printf("Deleted %s from %s. hola deploy restarts the containers without it.\n", name, strings.Join(done, ", "))
+	a.printf("Deleted %s from project %s. hola deploy restarts the containers without it.\n", name, t.ProjectID)
 	return nil
 }
 
+// secretsError explains the errors of an old Glue without project secrets.
+func secretsError(err error) error {
+	e := platform.AsError(err)
+	if (e.Status == 404 || e.Status == 405) && e.Code != "secret_not_found" && e.Code != "project_not_found" {
+		return &platform.Error{Code: "secrets_unavailable", Message: "the platform has no project secrets: " + e.Message,
+			Hint: "update Glue (projects API /v0/projects/{id}/secrets)", Status: e.Status, Service: e.Service, Request: e.Request}
+	}
+	return err
+}
+
 type secretStatus struct {
-	Name       string            `json:"name"`
-	Declared   bool              `json:"declared"`
-	Containers map[string]string `json:"containers"` // container -> present | missing
+	Name      string `json:"name"`
+	Declared  bool   `json:"declared"`
+	Status    string `json:"status"` // present | missing
+	UpdatedAt string `json:"updated_at,omitempty"`
+	// Legacy lists the containers that still hold a per-service secret in
+	// run with this name (it overrides the project secret).
+	Legacy []string `json:"legacy_containers,omitempty"`
 }
 
 func (a *App) secretsList(ctx context.Context, t *deploy.Target) error {
+	pc, err := t.Client.GetProjectConfig(ctx, t.ProjectID)
+	if err != nil {
+		return secretsError(err)
+	}
 	byName := map[string]*secretStatus{}
 	get := func(name string) *secretStatus {
 		s := byName[name]
 		if s == nil {
-			s = &secretStatus{Name: name, Declared: contains(t.Manifest.Secrets, name), Containers: map[string]string{}}
+			s = &secretStatus{Name: name, Declared: contains(t.Manifest.Secrets, name), Status: "missing"}
 			byName[name] = s
 		}
 		return s
@@ -229,25 +221,25 @@ func (a *App) secretsList(ctx context.Context, t *deploy.Target) error {
 	for _, name := range t.Manifest.Secrets {
 		get(name)
 	}
+	for name, info := range pc.Secrets {
+		s := get(name)
+		s.Status = "present"
+		if !info.UpdatedAt.IsZero() {
+			s.UpdatedAt = info.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z")
+		}
+	}
+	// legacy per-container secrets in run (names only)
 	for _, ct := range t.Manifest.Containers {
-		repo := plan.Repository(t.ProjectID, ct.Name)
-		var present []string
-		svc, err := t.Client.GetRunService(ctx, repo)
-		if err != nil && !platform.IsStatus(err, 404) {
-			return err
+		svc, err := t.Client.GetRunService(ctx, plan.Repository(t.ProjectID, ct.Name))
+		if err != nil {
+			continue // run unreachable or no service: nothing legacy to show
 		}
-		if err == nil {
-			present = svc.SecretEnv
-		}
-		for _, name := range t.Manifest.Secrets {
-			st := "missing"
-			if contains(present, name) {
-				st = "present"
+		for _, name := range svc.SecretEnv {
+			s := get(name)
+			s.Legacy = append(s.Legacy, ct.Name)
+			if s.Status == "missing" && !contains(t.Manifest.Secrets, name) {
+				s.Status = "legacy"
 			}
-			get(name).Containers[ct.Name] = st
-		}
-		for _, name := range present {
-			get(name).Containers[ct.Name] = "present"
 		}
 	}
 	names := manifest.SortedKeys(byName)
@@ -259,16 +251,23 @@ func (a *App) secretsList(ctx context.Context, t *deploy.Target) error {
 		a.emitJSON(map[string]any{"env": t.Env, "project_id": t.ProjectID, "secrets": out})
 		return nil
 	}
+	if len(out) == 0 {
+		a.printf("No secrets in project %s.\n", t.ProjectID)
+		return nil
+	}
 	for _, s := range out {
-		var parts []string
-		for _, c := range sortedStrings(s.Containers) {
-			parts = append(parts, c+": "+s.Containers[c])
-		}
 		note := ""
 		if !s.Declared {
 			note = "  (not in secrets: of hola.yaml; hola deploy --prune deletes it)"
 		}
-		a.printf("  %-24s %s%s\n", s.Name, strings.Join(parts, ", "), note)
+		if len(s.Legacy) > 0 {
+			note += "  (legacy copy in run for " + strings.Join(s.Legacy, ", ") + ": it overrides the project secret; hola deploy --prune deletes it)"
+		}
+		when := ""
+		if s.UpdatedAt != "" {
+			when = "  " + s.UpdatedAt
+		}
+		a.printf("  %-24s %s%s%s\n", s.Name, s.Status, when, note)
 	}
 	return nil
 }

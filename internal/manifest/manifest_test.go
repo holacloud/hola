@@ -126,7 +126,7 @@ databases:
 	errs := strings.Join(m.Validate(), "\n")
 	for _, want := range []string{
 		"environments.Bad: invalid name",
-		"environments.Bad.project_id: required",
+		"environments.Bad.project_id: the id of a hola.cloud project",
 		"lambdas[a]: duplicated lambda name",
 		`lambdas[a].method: "FETCH"`,
 		"lambdas[a].path: must start with /",
@@ -164,5 +164,29 @@ func TestResolveEnv(t *testing.T) {
 	}
 	if _, _, err := two.ResolveEnv("dev"); err == nil {
 		t.Fatal("unknown env")
+	}
+}
+
+func TestValidateProjectConfigNames(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "hola.yaml", `
+project: demo
+environments:
+  prod: { project_id: project-1 }
+config: { API_URL: x, lower: y, `+strings.Repeat("A", 65)+`: z, BIG: `+strings.Repeat("v", MaxProjectValue+1)+` }
+secrets: [DB_PASSWORD, token]
+`)
+	m, err := Load(filepath.Join(dir, "hola.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := strings.Join(m.Validate(), "\n")
+	for _, want := range []string{"config.lower: invalid name", "config." + strings.Repeat("A", 65) + ": invalid name", "config.BIG: the value is larger", `invalid secret name "token"`} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("missing error %q in:\n%s", want, errs)
+		}
+	}
+	if strings.Contains(errs, "API_URL") || strings.Contains(errs, "DB_PASSWORD") || strings.Contains(strings.Join(m.Warnings, "\n"), "containers") {
+		t.Errorf("unexpected errors:\n%s\n%v", errs, m.Warnings)
 	}
 }
