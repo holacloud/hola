@@ -2,6 +2,8 @@ package devcloud
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -127,6 +129,9 @@ func (c *Cloud) Start(ctx context.Context) (st *State, err error) {
 			return nil, err
 		}
 	}
+	if err := ensureSecretsKey(c.Layout.SecretsKeyFile()); err != nil {
+		return nil, err
+	}
 	seed := newSeeder(c.Ports, sec, save)
 	idEnv := func(aud string) []string {
 		return []string{"HOLA_IDENTITY_KEYS=" + sec.IdentityPublic, "HOLA_IDENTITY_AUDIENCE=" + aud}
@@ -163,7 +168,9 @@ func (c *Cloud) Start(ctx context.Context) (st *State, err error) {
 			"-proxy.filesserver", "http://" + addr(c.Ports.Files), "-proxy.filesaudience", "files." + Domain,
 			"-proxy.runserver", "http://" + addr(c.Ports.Run),
 			"-logs.eventsurl", "http://" + addr(c.Ports.Logs) + "/v1/ingest/events"}, inc("glue")...),
-		Env: []string{"GLUE_ENV=local"}, Ports: []int{c.Ports.Glue}}); err != nil {
+		// SECRETS_KEYFILE (env, so older glue2 binaries ignore it): project
+		// secrets encryption key
+		Env: []string{"GLUE_ENV=local", "SECRETS_KEYFILE=" + c.Layout.SecretsKeyFile()}, Ports: []int{c.Ports.Glue}}); err != nil {
 		return nil, err
 	}
 	if err := retry(ctx, 15*time.Second, func() error { return seed.platformRoutes(ctx) }); err != nil {
@@ -305,4 +312,17 @@ func retry(ctx context.Context, timeout time.Duration, f func() error) error {
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// ensureSecretsKey creates Glue's secrets key (32 random bytes, base64,
+// 0600) once; it is kept with the local data.
+func ensureSecretsKey(path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return os.Chmod(path, 0o600)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0o600)
 }
