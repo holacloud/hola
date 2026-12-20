@@ -88,11 +88,11 @@ databases:
 
 buckets: [uploads]                    # buckets además del de static (ver abajo)
 
-config:                               # configuración NO secreta, versionada en git
+config:                               # configuración NO secreta del proyecto (Glue), versionada en git
   GREETING: hola
   MODE: prod
 
-secrets: [API_TOKEN]                  # solo nombres: hola secrets set API_TOKEN
+secrets: [API_TOKEN]                  # solo nombres: hola secrets set API_TOKEN (Glue, cifrados)
 
 containers:                           # servicios de run (Docker)
   - name: api                         # repositorio <project-id>/api en el registry de run
@@ -136,38 +136,60 @@ ficheros son datos). Sin la clave `buckets`, los buckets que no son de
 
 ### Configuración y secretos
 
+Glue guarda la configuración y los secretos **por proyecto** (la API de
+proyectos, `projects.<dominio>/v0/projects/{id}/config` y `/secrets`). Los
+secretos se cifran (AES-256-GCM) y son de **solo escritura**: ninguna API ni
+salida de `hola` devuelve su valor; solo lo leen las lambdas y los
+contenedores del propio proyecto.
+
 - `config: {CLAVE: valor}` son valores **no secretos**, versionados en git.
-  Llegan a cada contenedor como variables de entorno (el `env` del contenedor
-  las sustituye) y a las lambdas con el marcador `${config.CLAVE}` (las
-  lambdas no tienen variables de entorno: el valor se escribe en el código al
-  desplegar, así que nunca debe ser secreto).
+  `hola deploy` los guarda en Glue (`create`/`update`/`noop` por clave; con la
+  clave `config:` presente, las claves de Glue que no están en el manifiesto
+  son huérfanas y `--prune` las borra).
+  - Lambdas: `hola.config("CLAVE")` (recomendado: lee el valor de Glue, cacheado
+    30 s, sin redesplegar) o el marcador `${config.CLAVE}` (se escribe en el
+    código al desplegar; sigue funcionando).
+  - Contenedores: variables de entorno. `hola` sigue poniéndolas también en el
+    `env` del servicio (`config` + `env` del contenedor), así que un cambio de
+    `config` redespliega los contenedores.
 - `secrets: [NOMBRE]` declara **solo los nombres**. Los valores nunca están en
-  `hola.yaml`, en el plan ni en ninguna salida: se guardan en la plataforma
-  con
+  `hola.yaml`, en el plan ni en ninguna salida:
 
   ```sh
   hola secrets set API_TOKEN                 # valor por stdin (sin eco en un terminal)
   printf %s "$TOKEN" | hola secrets set API_TOKEN
   hola secrets set API_TOKEN --from-env TOKEN
-  hola secrets list                          # presente/falta por contenedor
+  hola secrets list                          # presente/falta (nombres y fecha, nunca valores)
   hola secrets unset API_TOKEN
   ```
 
-  run los guarda **por contenedor** (servicio) y los inyecta como variables
-  de entorno en el siguiente despliegue; `hola secrets set` los guarda en
-  todos los contenedores del manifiesto (creando el servicio vacío si aún no
-  existe). El plan muestra cada secreto como `noop` (*present*) o `missing`;
-  `hola deploy` **se niega** a desplegar un contenedor al que le falta un
-  secreto (`missing_secrets`, sale con 2) sin cambiar nada. Un cambio de
-  secretos hace que el plan redespliegue el contenedor (`secrets changed`).
-  Los secretos de un contenedor que no están en `secrets:` son huérfanos
-  (`--prune` los borra).
-- **Limitación de la plataforma**: las lambdas no tienen variables de entorno
-  ni secretos (su modelo es `name`, `language`, `code`, `method`, `path`).
-  `config` llega a las lambdas como marcadores; los secretos son solo para
-  contenedores. Nombres válidos: letras, dígitos y `_`; `HOLA_*` está
-  reservado (run lo pone); un nombre no puede estar en `config`/`env` y en
-  `secrets` a la vez (run lo rechaza).
+  - Lambdas: `hola.secret("NOMBRE")` (cacheado 30 s; `undefined` si no
+    existe). Nunca pongas secretos en `config`: con `${config.X}` el valor
+    acaba escrito en el código.
+  - Contenedores: run pide a Glue la configuración y los secretos del
+    proyecto **al desplegar** y los inyecta como variables de entorno. Si Glue
+    no responde, el despliegue falla (nunca arranca sin secretos).
+    Precedencia en el contenedor (de más a menos): variables `HOLA_*` de la
+    plataforma > secretos por servicio de run (antiguos) > secretos del
+    proyecto > `env` del servicio (`config` + `env`) > `config` del proyecto.
+  - El plan muestra cada secreto como `noop` (*present*) o `missing`; `hola
+    deploy` **se niega** a desplegar si falta alguno (`missing_secrets`, sale
+    con 2) sin cambiar nada. Si la configuración o los secretos del proyecto
+    cambiaron después del despliegue de un contenedor, el plan lo redespliega
+    (`project config or secrets changed`). Con la clave `secrets:` presente,
+    los secretos de Glue que no están en la lista son huérfanos (`--prune` los
+    borra).
+- **Migración** desde los secretos por contenedor de run (versiones anteriores
+  de `hola`): siguen llegando al contenedor y **ganan** al secreto del
+  proyecto con el mismo nombre. El plan los muestra como huérfanos
+  `secret <contenedor>/<NOMBRE>` (*legacy*) y `--prune` los borra. Pasos:
+  `hola secrets set NOMBRE` (ahora en Glue) y `hola deploy --prune`.
+- Nombres válidos: `^[A-Z_][A-Z0-9_]{0,63}$` (mayúsculas, dígitos y `_`);
+  `HOLA_*` está reservado; un nombre no puede estar en `config`/`env` y en
+  `secrets` a la vez. Límites de Glue: 200 claves de config y 200 secretos,
+  32 KiB por valor y 256 KiB en total por proyecto.
+- Una Glue sin configuración de proyecto (anterior) responde 404: el plan
+  falla con una pista si el manifiesto tiene `config:` o `secrets:`.
 
 ### Contenedores
 
@@ -262,8 +284,8 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
 | `hola deploy [--prune] [--yes] [--skip-routers]` | Aplica el plan. Idempotente. |
 | `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-project-<project_id>`). `--json` da un evento JSON por línea. |
-| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) y nombres de secretos a `hola.yaml`. |
-| `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos de los contenedores. Nunca imprime valores. |
+| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) `config` y nombres de secretos del proyecto a `hola.yaml`. |
+| `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos del proyecto en Glue. Nunca imprime valores. |
 | `hola open` | Imprime la URL del proyecto (primer host verificado). |
 | `hola dev [--port-base 18000] [--platform-bin dir] [--once] [--prune] [--no-watch]` | Nube local: arranca la plataforma, despliega `hola.yaml` en el entorno `dev` y redespliega al guardar (ver [Nube local](#nube-local-hola-dev)). |
 | `hola dev install [--src dir] [--bin dir]` | Compila los binarios de la plataforma desde `$HOLA_SRC`. |
@@ -274,8 +296,8 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 ### `plan` y `deploy`
 
 Orden de aplicación: bases de datos → colecciones → índices → bucket →
-ficheros estáticos → buckets → lambdas → secretos (huérfanos) →
-contenedores → routers. Acciones del plan: `create`, `update`, `delete`,
+ficheros estáticos → buckets → config y secretos del proyecto → lambdas →
+secretos antiguos de run (huérfanos) → contenedores → routers. Acciones del plan: `create`, `update`, `delete`,
 `noop`, `orphan`, `missing` (secreto sin valor) y `skip` (schedules,
 `--skip-routers`).
 
@@ -306,7 +328,8 @@ contenedores → routers. Acciones del plan: `create`, `update`, `delete`,
 - **Huérfanos** (`orphan`): recursos del proyecto que no están en el
   manifiesto (bases de datos, colecciones e índices de las bases gestionadas,
   ficheros del bucket, lambdas; con las claves `buckets`/`containers`, también
-  buckets y servicios de run; secretos de los contenedores). Solo se borran
+  buckets y servicios de run; con `config`/`secrets`, claves y secretos del
+  proyecto en Glue; secretos antiguos por contenedor de run). Solo se borran
   con `--prune` (los buckets con ficheros nunca; los contenedores se
   detienen). Sin terminal, borrar exige además `--yes`.
 - La API key **debe ser del proyecto del entorno** (`project_mismatch` si no):
@@ -387,6 +410,7 @@ Si el manifiesto declara un entorno `dev`, ese gana y la nube local no se usa.
 |---|---|
 | `state.json` | dónde está la nube en marcha (pid, puertos, proyecto, URL); se borra al parar |
 | `secrets.json` (0600) | clave de identidad de Glue, credenciales de las bases de datos de los servicios, API key del proyecto `dev` |
+| `secrets.key` (0600) | clave de cifrado de los secretos de proyecto de la Glue local (`SECRETS_KEYFILE`) |
 | `data/` | datos de inceptiondb, files e instantlogs: se conservan entre arranques |
 | `logs/<servicio>.log` | salida de cada servicio |
 
@@ -498,7 +522,7 @@ hola open --env staging
   |---|---|
   | 0 | bien |
   | 1 | error de la plataforma o inesperado (`routers_unavailable`, conflictos de `pull`...) |
-  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `unknown_secret`, `no_containers`) |
+  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `unknown_secret`) |
   | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`) |
   | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`) |
   | 5 | la plataforma no responde (`network_error`, `dns_error`) |
@@ -548,7 +572,7 @@ Herramientas (el resultado es el mismo JSON que `--json`; los errores llevan
 | `hola_logs {env?, source?, grep?, request_id?, limit?, since?}` | Últimos eventos (100 por defecto, 1000 como mucho, mensajes largos recortados, 256 KiB en total). Sin `follow`. |
 | `hola_whoami {env?}` | Proyecto de la API key y si coincide con el entorno (sin la key). |
 | `hola_open {env?}` | URL del proyecto (no abre el navegador). |
-| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, contenedores (estado, tag, claves de `env` y nombres de secretos, nunca valores), routers y hosts. |
+| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, claves de config y nombres de secretos del proyecto (`config_keys`, `secrets`), contenedores (estado, tag, claves de `env` y nombres de secretos antiguos de run, nunca valores), routers y hosts. |
 | `hola_db_find {env?, database, collection, filter?, limit?}` | Consulta de solo lectura de una colección (20 documentos por defecto, 200 como mucho). `filter` es un filtro (`{"name": "Ana"}`) o un cuerpo de `find` de inceptiondb (`{"index": "by-id", "value": "x"}`). |
 | `hola_pull {dir, env?, force?, skip_routers?}` | `hola pull --dir`. |
 

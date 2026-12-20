@@ -27,13 +27,15 @@ Rules:
 
 - Never use `prune` (`--prune`) unless the user asked to delete resources:
   it deletes every `orphan` of the plan (lambdas, databases, collections,
-  indexes, files, empty buckets, container secrets that are not in
-  `hola.yaml`) and stops orphan containers. Data in a deleted database or
+  indexes, files, empty buckets, project config keys and secrets that are
+  not in `hola.yaml`, legacy per-container secrets in run) and stops orphan
+  containers. Data in a deleted database or
   collection is lost. Orphans with `no_prune: true` (buckets with files) are
   never deleted.
 - Never read, print, write or pass secret values. `secrets:` lists names
   only; values are stored by the user with `hola secrets set NAME` (stdin or
-  `--from-env VAR`). There is no MCP tool for it on purpose.
+  `--from-env VAR`) as project secrets in Glue (encrypted, write-only: no API
+  returns them). There is no MCP tool for it on purpose.
 - To start from an existing project, `hola_pull` (`hola pull --dir <d>`)
   writes `hola.yaml` and the code; then plan must show no changes.
 - Credentials come from `HOLA_API_KEY`/`HOLA_API_SECRET` or `hola login`
@@ -91,8 +93,8 @@ databases:
           - { name: by-id, field: id, type: map }          # map | fts: field
           - { name: by-date, type: btree, fields: [created_at] }
 buckets: [uploads]                     # extra buckets; ${bucket.uploads}
-config: { GREETING: hola }             # NOT secret: container env + ${config.GREETING}
-secrets: [API_TOKEN]                   # names only (containers only)
+config: { GREETING: hola }             # NOT secret, project config in Glue: hola.config("GREETING"), container env
+secrets: [API_TOKEN]                   # names only; values: hola secrets set (user); hola.secret("API_TOKEN"), container env
 containers:                            # run services <project-id>/<name>
   - name: api                          # lowercase, digits, . _ -
     build: svc/                        # or image: nginx:1.27, or tag: v3 (already pushed)
@@ -114,9 +116,15 @@ schedules:                             # validated only: NOT deployed (no cron y
 - In lambda code, `${db.<name>}`, `${bucket.<name>}`, `${config.<KEY>}`
   and `${env}` are replaced at deploy time. JavaScript template literals
   (`` `${x}` ``) are left alone; `$${db.main}` is a literal.
-- Lambdas have no environment variables or secrets (platform limit): config
-  reaches them as placeholders written into the code, so never put secrets
-  in `config`. Secrets are for containers.
+- Config and secrets are per project, stored in Glue. Lambdas read them at
+  run time with `hola.config("KEY")` and `hola.secret("NAME")` (cached 30 s,
+  `undefined` when missing): prefer them to `${config.KEY}` (which writes the
+  value into the code) and never put secrets in `config`. Containers get
+  both as env vars at deploy (precedence: platform `HOLA_*` > legacy run
+  per-container secrets > project secrets > container `env` (+ config) >
+  project config); after a config or secret change the plan redeploys them.
+- Names of config and secrets: `^[A-Z_][A-Z0-9_]{0,63}$`; at most 200 of
+  each, 32 KiB per value, 256 KiB per project.
 - Buckets, containers: with the key present (even `[]`), the project's other
   buckets/run services are orphans. `--prune` deletes only empty buckets and
   only stops containers (run has no delete), removing their container
@@ -134,6 +142,7 @@ schedules:                             # validated only: NOT deployed (no cron y
 ```js
 var DB = "${db.main}";
 var input = JSON.parse(body() || "{}");          // request body
+var token = hola.secret("API_TOKEN");             // project secret (never log it)
 var id = param("id");                             // path parameter {id}
 var r = hola.fetch("inceptiondb", "/v1/databases/" + DB + "/collections/items:insert", {
   method: "POST", headers: { "Content-Type": "application/json" },
@@ -171,6 +180,7 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `dev_not_running` | start `hola dev` in the project directory (local cloud, env `dev`) |
 | `path_outside_root` | MCP only: `dir` and the manifest paths (also `containers[].build`) must stay inside the server's working directory |
 | `missing_secrets` | the user runs `hola secrets set NAME` (never pass the value yourself) |
+| `secrets_unavailable`, `secrets_disabled` | the platform has no project secrets (old Glue, or Glue without its secrets key): tell the user/operator |
 | `deploy_failed` | the container exited or failed its probe: `hola_logs` with `source: run`, fix, deploy again |
 | `docker_not_found`, `docker_failed` | docker is needed for `build`/`image` containers (`tag` needs none); read the docker output in the message |
 | `tag_not_found` | the `tag:` of a container is not in the registry: push it or use `build`/`image` |
