@@ -22,7 +22,7 @@ type State struct {
 	Project     *platform.Project
 	ProjectErr  error
 	// RunServices are the containers of the project (read when the
-	// manifest has containers or secrets, or with Everything).
+	// manifest has containers, or with Everything).
 	RunServices []platform.RunService
 	RunRead     bool
 	RunErr      error // with Everything: run could not be read
@@ -112,7 +112,7 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 		}
 	}
 
-	if len(m.Containers) > 0 || len(m.Secrets) > 0 || m.Declared("containers") || o.Everything {
+	if len(m.Containers) > 0 || m.Declared("containers") || o.Everything {
 		st.RunServices, err = c.ListRunServices(ctx)
 		switch {
 		case err == nil:

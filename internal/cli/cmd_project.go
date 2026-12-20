@@ -241,7 +241,7 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	s := p.Summary
 	a.printf("%d to create, %d to update, %d to delete, %d unchanged, %d orphans\n", s[plan.Create], s[plan.Update], s[plan.Delete], s[plan.Noop], s[plan.Orphan])
 	if s[plan.Missing] > 0 {
-		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses to start containers without them)\n", s[plan.Missing])
+		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses until they are set)\n", s[plan.Missing])
 	}
 	for _, w := range p.Warnings {
 		a.warnf("%s", w)
