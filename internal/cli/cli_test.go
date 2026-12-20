@@ -593,6 +593,9 @@ func TestEnvironmentWithoutProjectID(t *testing.T) {
 		t.Fatalf("plan with HOLA_PROJECT_ID of another project: %d %s", code, out)
 	}
 	t.Setenv("HOLA_PROJECT_ID", "")
+	if o, _, code := e.run("whoami", "--json"); code != 0 || decode(t, o)["matches_env"] != true || decode(t, o)["env_project_id"] != projectID {
+		t.Fatalf("whoami without project id: %d %s", code, o)
+	}
 	out, stderr, code := e.run("deploy", "--json")
 	if code != 0 {
 		t.Fatalf("deploy: %d %s %s", code, out, stderr)

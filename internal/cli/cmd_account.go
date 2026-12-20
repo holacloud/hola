@@ -169,20 +169,26 @@ func (a *App) cmdWhoami(ctx context.Context, args []string) error {
 		"id":         me.ID,
 		"key_source": src,
 	}
+	// an environment without project id (nor HOLA_PROJECT_ID) is the
+	// project of the key
+	mismatch := env != "" && projectID != "" && projectID != me.ProjectID
 	if env != "" {
 		out["env"] = env
 		out["env_project_id"] = projectID
-		out["matches_env"] = projectID == me.ProjectID
+		if projectID == "" {
+			out["env_project_id"] = me.ProjectID
+		}
+		out["matches_env"] = !mismatch
 	}
 	if a.json {
 		a.emitJSON(out)
 	} else {
 		a.printf("%s on %s (%s, key from %s)\n", me.ProjectID, ep.Domain, me.Kind, src)
-		if env != "" && projectID != me.ProjectID {
+		if mismatch {
 			a.warnf("environment %s is %s: this key is of another project", env, projectID)
 		}
 	}
-	if env != "" && projectID != me.ProjectID {
+	if mismatch {
 		return exitError{ExitAuth}
 	}
 	return nil
