@@ -54,6 +54,21 @@ func (m *Manifest) Declare(key string) {
 	m.declared[key] = true
 }
 
+// WithoutContainers is a copy of the manifest without containers (and
+// without the containers key): for platforms that do not run them, such as
+// the local cloud of hola dev.
+func (m *Manifest) WithoutContainers() *Manifest {
+	c := *m
+	c.Containers = nil
+	c.declared = map[string]bool{}
+	for k, v := range m.declared {
+		if k != "containers" {
+			c.declared[k] = v
+		}
+	}
+	return &c
+}
+
 // Environment is one deploy target: a project of a platform domain. Without
 // project_id the project is $HOLA_PROJECT_ID or, else, the project of the
 // API key in use (one repository, many projects: see ProjectFor).

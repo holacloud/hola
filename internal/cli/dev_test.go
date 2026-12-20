@@ -320,3 +320,36 @@ func toJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+// hola dev does not run containers: they are listed as skipped and the rest
+// of the manifest is deployed.
+func TestDevSkipsContainers(t *testing.T) {
+	e := setup(t)
+	m := readFile(t, filepath.Join(e.dir, "hola.yaml"))
+	writeManifest(t, e.dir, m+"\ncontainers:\n  - { name: api, image: nginx:1.27, path: /svc }\n")
+	e.devState()
+	out, stderr, code := e.run("deploy", "--env", "dev", "--json")
+	if code != 0 {
+		t.Fatalf("deploy --env dev with containers: exit %d\n%s\n%s", code, out, stderr)
+	}
+	res := decode(t, out)
+	plan := res["plan"].(map[string]any)
+	found := false
+	for _, ch := range plan["changes"].([]any) {
+		c := ch.(map[string]any)
+		if c["resource"] == "container" {
+			found = c["action"] == "skip" && c["name"] == "api"
+		}
+	}
+	if !found || len(e.fake.Lambdas) != 2 || !strings.Contains(out, "hola dev does not run containers") {
+		t.Fatalf("containers not skipped: %s", out)
+	}
+	for _, r := range e.fake.Routers {
+		if strings.Contains(string(r), `"type":"container"`) {
+			t.Fatalf("container router created in dev: %s", r)
+		}
+	}
+	if out, _, code := e.run("plan", "--env", "dev", "--json", "--exit-code"); code != 0 {
+		t.Fatalf("second plan: %d %s", code, out)
+	}
+}

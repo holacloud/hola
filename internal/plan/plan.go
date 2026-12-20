@@ -154,6 +154,19 @@ func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Pla
 	return p, nil
 }
 
+// SkipContainers lists the containers of the manifest as skipped (the target
+// does not run them), with a warning.
+func (p *Plan) SkipContainers(m *manifest.Manifest, reason string) {
+	if len(m.Containers) == 0 {
+		return
+	}
+	for _, c := range m.Containers {
+		p.add(&Change{Resource: ResContainer, Name: c.Name, Action: Skip, Detail: "not deployed: " + reason})
+	}
+	p.warn("%d containers not deployed: %s", len(m.Containers), reason)
+	p.summarize()
+}
+
 // Blocked returns why the plan can not be applied: secrets of hola.yaml
 // without a value in the project.
 func (p *Plan) Blocked() error {

@@ -50,7 +50,8 @@ Rules:
 project and API key, deploys `hola.yaml` to the implicit environment `dev`
 (no need to declare it or to have a `project_id`) and redeploys when the
 manifest, the static dir or a lambda file changes. Use it to try changes
-before deploying anywhere else.
+before deploying anywhere else. It does not run containers: they show up
+as `skip` in the plan (with a warning) and everything else is deployed.
 
 - Run `hola dev --json` in the background. One JSON object per line:
   wait for `{"event":"url","url":"http://<project>.localhost:18000/"}`,

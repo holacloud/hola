@@ -26,6 +26,9 @@ type Target struct {
 	Client    *platform.Client   `json:"-"`
 	Manifest  *manifest.Manifest `json:"-"`
 	Me        *platform.Me       `json:"-"`
+	// NoRun: the platform does not run containers (the local cloud of hola
+	// dev): containers are listed as skipped instead of deployed.
+	NoRun bool `json:"-"`
 }
 
 // NewClient is how the CLI builds platform clients (tests replace it).
@@ -87,7 +90,11 @@ type PlanOptions struct {
 
 // Plan reads the state and computes the plan.
 func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
-	st, err := plan.ReadState(ctx, t.Client, t.Manifest, plan.ReadOptions{ProjectID: t.ProjectID, SkipRouters: o.SkipRouters})
+	m := t.Manifest
+	if t.NoRun && len(m.Containers) > 0 {
+		m = m.WithoutContainers()
+	}
+	st, err := plan.ReadState(ctx, t.Client, m, plan.ReadOptions{ProjectID: t.ProjectID, SkipRouters: o.SkipRouters})
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +102,14 @@ func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
 	if o.Log != nil {
 		opts.Progress = func(s string) { io.WriteString(o.Log, "  .. "+s+"\n") }
 	}
-	return plan.Build(t.Client, t.Manifest, st, opts)
+	p, err := plan.Build(t.Client, m, st, opts)
+	if err != nil {
+		return nil, err
+	}
+	if m != t.Manifest {
+		p.SkipContainers(t.Manifest, "hola dev does not run containers (deploy to a hola.cloud project to try them)")
+	}
+	return p, nil
 }
 
 // IsDevEnv tells whether the environment chosen (flag, else HOLA_ENV) is the
@@ -135,5 +149,5 @@ func DevTarget(m *manifest.Manifest, st *devcloud.State, key platform.Credential
 	ep := st.Endpoint()
 	c := NewClient(ep, key)
 	devcloud.UseLoopback(c)
-	return &Target{Env: devcloud.Env, ProjectID: st.ProjectID, Endpoint: ep, KeySource: credentials.Source("dev"), Client: c, Manifest: m}
+	return &Target{Env: devcloud.Env, ProjectID: st.ProjectID, Endpoint: ep, KeySource: credentials.Source("dev"), Client: c, Manifest: m, NoRun: true}
 }

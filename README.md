@@ -391,7 +391,8 @@ hola dev
 ```
 
 1. Arranca la plataforma en `127.0.0.1`: Glue, inceptiondb-saas,
-   instantlogs-saas, lambdas y files (los contenedores de `run` todavía no).
+   instantlogs-saas, lambdas y files (los contenedores de `run` todavía no:
+   el plan los lista como `skip` y despliega todo lo demás, sin su router).
 2. La primera vez siembra un usuario de desarrollo (el login de desarrollo de
    Glue), el proyecto, una API key del proyecto y el host verificado
    `<proyecto>.localhost`.
