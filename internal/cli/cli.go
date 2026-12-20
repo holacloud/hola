@@ -122,6 +122,15 @@ func (a *App) Run(ctx context.Context, args []string) int {
 			args = []string{"version"}
 		}
 	}
+	if len(args) == 1 && args[0] == "version" {
+		kept := pre[:0:0]
+		for _, f := range pre {
+			if f != "--version" && f != "-version" {
+				kept = append(kept, f)
+			}
+		}
+		pre = kept
+	}
 	for _, f := range args {
 		if f == "--json" || f == "-json" || f == "--json=true" {
 			a.json = true
@@ -288,10 +297,10 @@ func (a *App) cmdVersion(ctx context.Context, args []string) error {
 		return err
 	}
 	if a.json {
-		a.emitJSON(map[string]string{"version": Version})
+		a.emitJSON(map[string]string{"version": BuildVersion()})
 		return nil
 	}
-	a.printf("hola %s\n", Version)
+	a.printf("hola %s\n", BuildVersion())
 	return nil
 }
 

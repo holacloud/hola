@@ -143,7 +143,7 @@ func NewMCPServer(root string) (*mcp.Server, error) {
 		return nil, err
 	}
 	h := &mcpServer{root: abs}
-	s := mcp.NewServer(&mcp.Implementation{Name: "hola", Title: "hola.cloud", Version: Version}, &mcp.ServerOptions{Instructions: mcpInstructions})
+	s := mcp.NewServer(&mcp.Implementation{Name: "hola", Title: "hola.cloud", Version: BuildVersion()}, &mcp.ServerOptions{Instructions: mcpInstructions})
 	h.addTools(s)
 	h.addResources(s)
 	return s, nil
