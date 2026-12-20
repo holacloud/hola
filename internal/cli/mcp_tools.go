@@ -120,7 +120,7 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_resources",
 		Annotations: readOnly("Project resources"),
-		Description: "What exists now in the project of an environment: lambdas (name, method, path), databases with collections and indexes, buckets, containers (run services: status, image tag, env keys and secret names, never values), routers and hosts. " +
+		Description: "What exists now in the project of an environment: lambdas (name, method, path), databases with collections and indexes, buckets, project config keys and secret names (config_keys, secrets: never values), containers (run services: status, image tag, env keys and legacy per-container secret names, never values), routers and hosts. " +
 			"Read-only; use it to inspect a project, find orphans or before hola_db_find.",
 	}, h.resources)
 	mcp.AddTool(s, &mcp.Tool{
@@ -293,7 +293,8 @@ type databaseView struct {
 }
 
 // containerView is a run service without env values (they may hold
-// credentials put there by hand) and with secret names only.
+// credentials put there by hand) and with secret names only (Secrets are
+// the legacy per-container secrets stored in run).
 type containerView struct {
 	Name       string   `json:"name"`
 	Repository string   `json:"repository"`
@@ -346,6 +347,13 @@ func describeResources(t *deploy.Target, st *plan.State) map[string]any {
 		"lambdas":    lambdas,
 		"databases":  dbs,
 		"buckets":    buckets,
+	}
+	// project config and secrets (Glue): names only, never values
+	if st.ConfigErr != nil {
+		out["config_error"] = platform.AsError(st.ConfigErr)
+	} else if st.ProjectConfig != nil {
+		out["config_keys"] = manifest.SortedKeys(st.ProjectConfig.Config)
+		out["secrets"] = manifest.SortedKeys(st.ProjectConfig.Secrets)
 	}
 	if st.RunErr != nil {
 		out["containers_error"] = platform.AsError(st.RunErr)
