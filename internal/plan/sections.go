@@ -180,27 +180,22 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 		}
 		svc := byRepo[repo]
 
-		// secrets: presence only, never values
-		var missing []string
-		for _, name := range m.Secrets {
-			if svc != nil && contains(svc.SecretEnv, name) {
-				p.add(&Change{Resource: ResSecret, Name: ct.Name + "/" + name, Action: Noop, Detail: "present"})
-			} else {
-				missing = append(missing, name)
-				p.add(&Change{Resource: ResSecret, Name: ct.Name + "/" + name, Action: Missing, Detail: "no value: hola secrets set " + name})
-			}
-		}
+		// Secrets live in Glue (project secrets, see planConfig). Secrets
+		// stored in run per service are legacy: they still reach the
+		// container (and override the project secret of the same name);
+		// --prune deletes them.
 		removed := false
 		if svc != nil {
 			for _, name := range svc.SecretEnv {
-				if contains(m.Secrets, name) {
-					continue
-				}
 				name := name
 				if p.Prune {
 					removed = true
 				}
-				p.orphan(&Change{Resource: ResSecret, Name: ct.Name + "/" + name, Detail: "not in secrets", apply: func(ctx context.Context) error {
+				detail := "legacy container secret in run, not managed by hola (overrides the project secret)"
+				if contains(m.Secrets, name) {
+					detail = "legacy container secret in run (overrides the project secret " + name + ")"
+				}
+				p.orphan(&Change{Resource: ResSecret, Name: ct.Name + "/" + name, Detail: detail, apply: func(ctx context.Context) error {
 					return c.DeleteRunSecret(ctx, repo, name)
 				}})
 			}
@@ -218,9 +213,6 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 				return p.deployContainer(ctx, c, m, ct, repo, tag, true, true)
 			}}
 			p.add(ch)
-			if len(missing) > 0 {
-				p.blocked = append(p.blocked, ct.Name+": "+strings.Join(missing, ", "))
-			}
 			continue
 		}
 		if f := svc.LastFailed(); f != nil {
@@ -244,11 +236,15 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 			if d := configDiff(cur.Config, want); len(d) > 0 && !cfgChanged {
 				diffs = append(diffs, "running config differs from the saved one ("+strings.Join(d, ", ")+")")
 			}
-			needDeploy = cfgChanged || len(configDiff(cur.Config, want)) > 0 || svc.SecretsPending || removed || svc.Suspended
+			projectChanged := p.configChanged || (st.ConfigRead && st.ProjectConfig.LastUpdate().After(cur.CreatedAt))
+			needDeploy = cfgChanged || len(configDiff(cur.Config, want)) > 0 || svc.SecretsPending || removed || svc.Suspended || projectChanged
 			if svc.SecretsPending {
 				diffs = append(diffs, "secrets changed")
 			} else if removed {
 				diffs = append(diffs, "secrets removed")
+			}
+			if projectChanged && !cfgChanged {
+				diffs = append(diffs, "project config or secrets changed")
 			}
 		}
 		if len(diffs) == 0 && !needDeploy && !needPush {
@@ -268,9 +264,6 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 			}
 			return p.deployContainer(ctx, c, m, ct, repo, tag, cfgChanged, needPush)
 		}})
-		if len(missing) > 0 {
-			p.blocked = append(p.blocked, ct.Name+": "+strings.Join(missing, ", "))
-		}
 		if ct.Source() == "tag" && needPush {
 			if ok, err := c.HasManifest(context.Background(), repo, tag); err == nil && !ok {
 				p.warn("container %s: tag %s is not in the registry of %s: push it first", ct.Name, tag, repo)

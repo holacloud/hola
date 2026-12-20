@@ -12,10 +12,21 @@ import (
 	"github.com/holacloud/hola/internal/platform"
 )
 
-// buildSections adds the buckets, containers and secrets of the project to
-// the remote view. Container env entries equal to the config of the
-// existing manifest are left to config.
+// buildSections adds the buckets, config, secrets and containers of the
+// project to the remote view. Config and secret names come from Glue
+// (project config); container env entries equal to the project config (or
+// to the config of the existing manifest) are left to config.
 func buildSections(st *plan.State, existing *manifest.Manifest, projectID string, r *Remote, res *Result) {
+	r.Config = map[string]string{}
+	switch {
+	case st.ConfigErr != nil:
+		res.warn("config and secrets not pulled: can not read the project config (%s)", platform.AsError(st.ConfigErr).Message)
+	case st.ProjectConfig != nil:
+		for k, v := range st.ProjectConfig.Config {
+			r.Config[k] = v.Value
+		}
+		r.Secrets = manifest.SortedKeys(st.ProjectConfig.Secrets)
+	}
 	staticBucket := ""
 	if r.Static != nil {
 		staticBucket = r.Static.BucketName()
@@ -50,7 +61,7 @@ func buildSections(st *plan.State, existing *manifest.Manifest, projectID string
 			}
 		}
 	}
-	secrets := map[string]bool{}
+	legacy := map[string]bool{}
 	services := append([]platform.RunService(nil), st.RunServices...)
 	sort.Slice(services, func(i, j int) bool { return services[i].Repository < services[j].Repository })
 	for _, svc := range services {
@@ -85,6 +96,9 @@ func buildSections(st *plan.State, existing *manifest.Manifest, projectID string
 			if cv, ok := existing.Config[k]; ok && cv == v {
 				continue
 			}
+			if cv, ok := r.Config[k]; ok && cv == v {
+				continue
+			}
 			if ct.Env == nil {
 				ct.Env = map[string]string{}
 			}
@@ -94,11 +108,13 @@ func buildSections(st *plan.State, existing *manifest.Manifest, projectID string
 			res.warn("container %s is stopped (suspended): hola deploy resumes it", name)
 		}
 		for _, s := range svc.SecretEnv {
-			secrets[s] = true
+			legacy[s] = true
 		}
 		r.Containers = append(r.Containers, ct)
 	}
-	r.Secrets = manifest.SortedKeys(secrets)
+	if len(legacy) > 0 {
+		res.warn("legacy per-container secrets in run (not pulled, they override the project secrets): %s; store them as project secrets with hola secrets set NAME", strings.Join(manifest.SortedKeys(legacy), ", "))
+	}
 }
 
 // sameContainer compares what pull can read back (not the image source).

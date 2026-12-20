@@ -26,6 +26,18 @@ type State struct {
 	RunServices []platform.RunService
 	RunRead     bool
 	RunErr      error // with Everything: run could not be read
+	// ProjectConfig is the project config (values) and secrets (names) in
+	// Glue, read when the manifest has config or secrets, or with
+	// Everything.
+	ProjectConfig *platform.ProjectConfig
+	ConfigRead    bool
+	ConfigErr     error // with Everything: Glue config could not be read
+}
+
+// needsProjectConfig reports whether the plan needs the project config
+// (wanted: it is read too for containers, to redeploy them when it changed).
+func needsProjectConfig(m *manifest.Manifest) bool {
+	return len(m.Config) > 0 || len(m.Secrets) > 0 || m.Declared("config") || m.Declared("secrets")
 }
 
 // ReadOptions say how much to read.
@@ -111,6 +123,27 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 			e := platform.AsError(err)
 			return nil, &platform.Error{Code: e.Code, Message: "can not list the containers (run services): " + e.Message,
 				Hint: "run must accept the project API key through Glue (run.<domain>/api)", Status: e.Status, Service: e.Service, Request: e.Request}
+		}
+	}
+
+	if needsProjectConfig(m) || len(m.Containers) > 0 || o.Everything {
+		if o.ProjectID == "" {
+			return nil, fmt.Errorf("project id required to read the project config")
+		}
+		st.ProjectConfig, err = c.GetProjectConfig(ctx, o.ProjectID)
+		switch {
+		case err == nil:
+			st.ConfigRead = true
+		case o.Everything || !needsProjectConfig(m):
+			st.ConfigErr, st.ProjectConfig = err, nil
+		default:
+			e := platform.AsError(err)
+			hint := e.Hint
+			if e.Status == 404 || e.Status == 405 {
+				hint = "this Glue has no project config yet (GET /v0/projects/{id}/config): update Glue, or remove config:/secrets: from hola.yaml"
+			}
+			return nil, &platform.Error{Code: e.Code, Message: "can not read the project config and secrets: " + e.Message,
+				Hint: hint, Status: e.Status, Service: e.Service, Request: e.Request}
 		}
 	}
 
