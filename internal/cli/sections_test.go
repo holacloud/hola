@@ -589,6 +589,7 @@ func TestExampleTablon(t *testing.T) {
 func TestProjectConfigAndSecrets(t *testing.T) {
 	e, _ := setupSections(t)
 	f := e.fake
+	f.RunAPI = false // secrets without containers never need run
 	writeManifest(t, e.dir, `project: shop
 environments:
   prod: { project_id: `+projectID+` }
