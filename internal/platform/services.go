@@ -3,11 +3,13 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -367,11 +369,19 @@ func (c *Client) DeleteProjectSecret(ctx context.Context, projectID, name string
 
 // ---- instantlogs ----
 
-// LoggerID is the id of the project logger.
-func LoggerID(projectID string) string { return "logger-project-" + projectID }
+// LoggerID is the id of the project logger: "logger-<uuid>" for the project
+// "project-<uuid>" (a project id without that prefix is used as is).
+func LoggerID(projectID string) string {
+	return "logger-" + strings.TrimPrefix(projectID, "project-")
+}
+
+// LegacyLoggerID is the id of the project logger in instantlogs before the
+// short ids (2026-12). Newer instantlogs accept it as an alias.
+func LegacyLoggerID(projectID string) string { return "logger-project-" + projectID }
 
 // FilterLogs opens GET /v1/loggers/{id}/filter (lines matching every regex;
-// follow keeps the stream open).
+// follow keeps the stream open) on the project logger. If instantlogs does
+// not know the short id (it predates it), it retries with the legacy one.
 func (c *Client) FilterLogs(ctx context.Context, projectID string, regex []string, follow bool) (io.ReadCloser, error) {
 	q := url.Values{}
 	for _, r := range regex {
@@ -380,7 +390,29 @@ func (c *Client) FilterLogs(ctx context.Context, projectID string, regex []strin
 	if follow {
 		q.Set("follow", "1")
 	}
-	return c.Open(ctx, Request{Service: ServiceLogs, Method: http.MethodGet, Path: "/v1/loggers/" + url.PathEscape(LoggerID(projectID)) + "/filter", Query: q})
+	open := func(loggerID string) (io.ReadCloser, error) {
+		return c.Open(ctx, Request{Service: ServiceLogs, Method: http.MethodGet, Path: "/v1/loggers/" + url.PathEscape(loggerID) + "/filter", Query: q})
+	}
+	body, err := open(LoggerID(projectID))
+	if !isLoggerNotFound(err) {
+		return body, err
+	}
+	legacy, legacyErr := open(LegacyLoggerID(projectID))
+	if isLoggerNotFound(legacyErr) {
+		return nil, err // not there either: report the canonical id
+	}
+	return legacy, legacyErr
+}
+
+// isLoggerNotFound: instantlogs does not have the logger. It answers 404,
+// or 500 with "logger '...' not found" before the short logger ids.
+func isLoggerNotFound(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	return e.Status == http.StatusNotFound ||
+		e.Status == http.StatusInternalServerError && strings.Contains(e.Message, "not found")
 }
 
 // DeleteBucket deletes a bucket (files does not delete its files: empty it

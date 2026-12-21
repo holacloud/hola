@@ -304,7 +304,7 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola whoami` | Proyecto y tipo de credencial que ve la plataforma; avisa (salida 3) si la key no es del proyecto del entorno. |
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
 | `hola deploy [--prune] [--yes] [--skip-routers]` | Aplica el plan. Idempotente. |
-| `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-project-<project_id>`). `--json` da un evento JSON por línea. |
+| `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-<uuid>` para `project-<uuid>`; con un instantlogs anterior a los ids cortos reintenta con `logger-project-<project_id>`). `--json` da un evento JSON por línea. |
 | `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) `config` y nombres de secretos del proyecto a `hola.yaml`. |
 | `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos del proyecto en Glue. Nunca imprime valores. |
 | `hola open` | Imprime la URL del proyecto (primer host verificado). |

@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -118,5 +119,84 @@ func TestFindBounds(t *testing.T) {
 	docs, truncated, err = c.Find(ctx, "db", "c", map[string]any{}, 100, 1<<20)
 	if err != nil || len(docs) != 10 || truncated {
 		t.Fatalf("all: %d %v %v", len(docs), truncated, err)
+	}
+}
+
+func TestLoggerID(t *testing.T) {
+	for project, want := range map[string]string{
+		"project-9b00058d-4c9f-432a-b2c3-8529ffc28f86": "logger-9b00058d-4c9f-432a-b2c3-8529ffc28f86",
+		"e2e-a": "logger-e2e-a",
+	} {
+		if got := LoggerID(project); got != want {
+			t.Errorf("LoggerID(%q) = %q, want %q", project, got, want)
+		}
+		if got := LegacyLoggerID(project); got != "logger-project-"+project {
+			t.Errorf("LegacyLoggerID(%q) = %q", project, got)
+		}
+	}
+}
+
+func TestFilterLogsFallback(t *testing.T) {
+	const project = "project-1"
+	var requests []string
+	answer := map[string]func(w http.ResponseWriter){}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/loggers/"), "/filter")
+		requests = append(requests, id)
+		if f := answer[id]; f != nil {
+			f(w)
+			return
+		}
+		w.WriteHeader(404)
+		fmt.Fprintf(w, `{"error":{"code":"logger_not_found","message":"logger '%s' not found"}}`, id)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	c := New(Endpoint{Domain: "test", Scheme: "http"}, Credentials{})
+	c.HTTP.Transport = &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, u.Host)
+	}}
+	ok := func(w http.ResponseWriter) { fmt.Fprint(w, "line\n") }
+	oldNotFound := func(w http.ResponseWriter) {
+		w.WriteHeader(500)
+		fmt.Fprint(w, `{"error":{"message":"INTERCEPTOR SAYS: logger 'logger-1' not found","description":"Unexpected error"}}`)
+	}
+	forbidden := func(w http.ResponseWriter) {
+		w.WriteHeader(403)
+		fmt.Fprint(w, `{"error":{"code":"forbidden","message":"can not access logger"}}`)
+	}
+
+	for _, c2 := range []struct {
+		name     string
+		answer   map[string]func(w http.ResponseWriter)
+		requests string
+		err      string
+	}{
+		{"new instantlogs", map[string]func(w http.ResponseWriter){"logger-1": ok}, "logger-1", ""},
+		{"old instantlogs (500)", map[string]func(w http.ResponseWriter){"logger-1": oldNotFound, "logger-project-project-1": ok}, "logger-1 logger-project-project-1", ""},
+		{"404 then legacy", map[string]func(w http.ResponseWriter){"logger-project-project-1": ok}, "logger-1 logger-project-project-1", ""},
+		{"not found anywhere", map[string]func(w http.ResponseWriter){}, "logger-1 logger-project-project-1", "logger 'logger-1' not found"},
+		{"forbidden: no retry", map[string]func(w http.ResponseWriter){"logger-1": forbidden, "logger-project-project-1": ok}, "logger-1", "can not access logger"},
+		{"legacy forbidden", map[string]func(w http.ResponseWriter){"logger-project-project-1": forbidden}, "logger-1 logger-project-project-1", "can not access logger"},
+	} {
+		requests = nil
+		answer = c2.answer
+		body, err := c.FilterLogs(context.Background(), project, nil, false)
+		if got := strings.Join(requests, " "); got != c2.requests {
+			t.Errorf("%s: requested %q, want %q", c2.name, got, c2.requests)
+		}
+		if c2.err == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c2.name, err)
+				continue
+			}
+			data, _ := io.ReadAll(body)
+			body.Close()
+			if string(data) != "line\n" {
+				t.Errorf("%s: body %q", c2.name, data)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), c2.err) {
+			t.Errorf("%s: error %v, want %q", c2.name, err, c2.err)
+		}
 	}
 }

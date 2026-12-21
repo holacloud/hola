@@ -75,6 +75,11 @@ type Fake struct {
 	// ConfigAPI enables the project config and secrets endpoints of the
 	// Projects API (Glue with project config). When false they answer 404.
 	ConfigAPI bool
+	// LegacyLoggerIDs makes instantlogs behave as before the short logger
+	// ids: only logger-project-<project id> exists, and unknown loggers
+	// answer 500 "... not found". When false the project logger is
+	// logger-<uuid> and the legacy id is an alias of it.
+	LegacyLoggerIDs bool
 
 	mu        sync.Mutex
 	seq       int
@@ -92,7 +97,9 @@ type Fake struct {
 	Blobs       map[string][]byte
 	Manifests   map[string]storedManifest
 	Logs        []string // frames
-	logCh       chan struct{}
+	// LoggerRequests records the logger ids requested from instantlogs.
+	LoggerRequests []string
+	logCh          chan struct{}
 	// Calls records the mutating requests: "METHOD host path".
 	Calls []string
 }
@@ -731,8 +738,21 @@ func (f *Fake) serveProjectConfig(w http.ResponseWriter, r *http.Request, body [
 }
 
 func (f *Fake) serveLogs(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/v1/loggers/logger-project-"+f.ProjectID+"/filter" {
-		identityError(w, 404, "logger_not_found", "logger not found", "")
+	loggerID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/loggers/"), "/filter")
+	f.mu.Lock()
+	f.LoggerRequests = append(f.LoggerRequests, loggerID)
+	legacy := f.LegacyLoggerIDs
+	f.mu.Unlock()
+	ids := []string{"logger-project-" + f.ProjectID}
+	if !legacy {
+		ids = append(ids, "logger-"+strings.TrimPrefix(f.ProjectID, "project-"))
+	}
+	if !strings.HasSuffix(r.URL.Path, "/filter") || !contains(ids, loggerID) {
+		if legacy {
+			boxError(w, 500, "", "INTERCEPTOR SAYS: logger '"+loggerID+"' not found")
+		} else {
+			identityError(w, 404, "logger_not_found", "logger '"+loggerID+"' not found", "")
+		}
 		return
 	}
 	var res []*regexp.Regexp
@@ -780,4 +800,13 @@ func (f *Fake) serveLogs(w http.ResponseWriter, r *http.Request) {
 		case <-f.logCh:
 		}
 	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

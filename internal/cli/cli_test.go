@@ -502,6 +502,35 @@ func TestLogs(t *testing.T) {
 	}
 }
 
+// The project logger is logger-<uuid>; against an instantlogs that predates
+// it (only logger-project-<id>, unknown loggers are a 500) the CLI retries
+// with the legacy id.
+func TestLogsLoggerID(t *testing.T) {
+	short := "logger-" + strings.TrimPrefix(projectID, "project-")
+	legacy := "logger-project-" + projectID
+	for _, c := range []struct {
+		name     string
+		old      bool
+		requests string
+	}{
+		{"new instantlogs", false, short},
+		{"old instantlogs", true, short + " " + legacy},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t)
+			e.fake.LegacyLoggerIDs = c.old
+			e.fake.AddLog(map[string]any{"source": "lambda", "ts": "2026-12-19T10:00:00Z"}, "hello")
+			out, s, code := e.run("logs")
+			if code != 0 || !strings.HasSuffix(strings.TrimSpace(out), " hello") {
+				t.Fatalf("logs: %d %q %s", code, out, s)
+			}
+			if got := strings.Join(e.fake.LoggerRequests, " "); got != c.requests {
+				t.Fatalf("requested %q, want %q", got, c.requests)
+			}
+		})
+	}
+}
+
 func TestLogsFollow(t *testing.T) {
 	e := setup(t)
 	e.fake.AddLog(map[string]any{"source": "lambda", "ts": "2026-12-19T10:00:00Z"}, "old")
