@@ -60,6 +60,11 @@ type Fake struct {
 	Server    *httptest.Server
 	ProjectID string
 	Key       platform.Credentials
+	// Token, when set, is also accepted as "Authorization: Bearer <Token>"
+	// (a workload credential of the project, like the deployer's).
+	Token string
+	// Bearer records the bearer tokens received, in order.
+	Bearer []string
 
 	// ReplaceOnPut makes PUT replace an existing file (newer files service);
 	// when false every PUT adds a copy (older files service).
@@ -205,6 +210,15 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	key, secret := r.Header.Get("Api-Key"), r.Header.Get("Api-Secret")
 	if u, p, ok := r.BasicAuth(); ok && service == "run" && strings.HasPrefix(r.URL.Path, "/v2/") {
 		key, secret = u, p
+	}
+	bearer, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if isBearer {
+		f.mu.Lock()
+		f.Bearer = append(f.Bearer, bearer)
+		f.mu.Unlock()
+	}
+	if f.Token != "" && isBearer && bearer == f.Token {
+		key, secret = f.Key.APIKey, f.Key.APISecret
 	}
 	if key != f.Key.APIKey || secret != f.Key.APISecret {
 		if service == "projects" {
@@ -780,4 +794,12 @@ func (f *Fake) serveLogs(w http.ResponseWriter, r *http.Request) {
 		case <-f.logCh:
 		}
 	}
+}
+
+// Locked runs fn with the state of the fake locked (to read it while the
+// server may be serving).
+func (f *Fake) Locked(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
 }

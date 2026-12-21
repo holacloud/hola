@@ -84,6 +84,11 @@ type Client struct {
 	// HTTP without timeout.
 	StreamHTTP *http.Client
 	UserAgent  string
+	// Token, when set, authenticates every call with
+	// "Authorization: Bearer <token>" (a workload credential of Glue, e.g.
+	// the short-lived deploy credentials of the deployer) instead of the
+	// API key. It is called for each request, so it can refresh the token.
+	Token func(ctx context.Context) (string, error)
 }
 
 // New returns a client with sane timeouts.
@@ -159,7 +164,13 @@ func (c *Client) newRequest(ctx context.Context, r Request) (*http.Request, erro
 			req.Header.Add(k, v)
 		}
 	}
-	if c.Credentials.APIKey != "" {
+	if c.Token != nil {
+		token, err := c.Token(ctx)
+		if err != nil {
+			return nil, &Error{Code: "credentials_error", Message: err.Error(), Service: r.Service, Request: c.describe(r)}
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if c.Credentials.APIKey != "" {
 		if r.Basic {
 			req.SetBasicAuth(c.Credentials.APIKey, c.Credentials.APISecret)
 		} else {

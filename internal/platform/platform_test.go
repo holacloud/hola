@@ -120,3 +120,29 @@ func TestFindBounds(t *testing.T) {
 		t.Fatalf("all: %d %v %v", len(docs), truncated, err)
 	}
 }
+
+func TestBearerToken(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	host, port, _ := net.SplitHostPort(u.Host)
+	c := New(Endpoint{Domain: host, Scheme: "http", Port: port}, Credentials{APIKey: "k", APISecret: "s"})
+	n := 0
+	c.Token = func(context.Context) (string, error) { n++; return fmt.Sprintf("tok-%d", n), nil }
+	for i := 1; i <= 2; i++ {
+		if _, err := c.Do(context.Background(), Request{Service: host, Method: "GET", Path: "/x"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got.Get("Authorization") != fmt.Sprintf("Bearer tok-%d", i) || got.Get("Api-Key") != "" || got.Get("Api-Secret") != "" {
+			t.Fatalf("call %d headers: %v", i, got)
+		}
+	}
+	c.Token = func(context.Context) (string, error) { return "", fmt.Errorf("no credential") }
+	if _, err := c.Do(context.Background(), Request{Service: host, Method: "GET", Path: "/x"}, nil); AsError(err).Code != "credentials_error" {
+		t.Fatalf("token error: %v", err)
+	}
+}
