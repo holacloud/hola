@@ -131,7 +131,7 @@ func Deploy(ctx context.Context, o Options) (*Result, error) {
 		return nil, err
 	}
 	for _, w := range m.Warnings {
-		logf("aviso: %s", w)
+		logf("warning: %s", w)
 	}
 	envName, err := pickEnv(m, o.Env, o.ProjectID)
 	if err != nil {
@@ -176,7 +176,7 @@ func Deploy(ctx context.Context, o Options) (*Result, error) {
 	if t.ProjectID != o.ProjectID {
 		return nil, errorf("project_mismatch", "", "the credential is for project %s, not %s", t.ProjectID, o.ProjectID)
 	}
-	logf("plan: entorno %s, proyecto %s", envName, o.ProjectID)
+	logf("plan: environment %s, project %s", envName, o.ProjectID)
 	st, err := plan.ReadState(ctx, c, deployable, plan.ReadOptions{ProjectID: o.ProjectID})
 	if err != nil {
 		return nil, err
@@ -205,13 +205,13 @@ func Deploy(ctx context.Context, o Options) (*Result, error) {
 		}
 	}
 	for _, w := range p.Warnings {
-		logf("aviso: %s", w)
+		logf("warning: %s", w)
 	}
 	if err := p.Blocked(); err != nil && p.HasChanges() {
 		return res, err
 	}
 	if !p.HasChanges() {
-		logf("sin cambios: %s ya está al día", envName)
+		logf("no changes: %s is up to date", envName)
 		return res, nil
 	}
 	if o.DryRun {
@@ -231,7 +231,7 @@ func Deploy(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return res, err
 	}
-	logf("desplegado en %s: %d cambios", time.Since(start).Round(100*time.Millisecond), res.Applied)
+	logf("applied %d changes in %s", res.Applied, time.Since(start).Round(100*time.Millisecond))
 	return res, nil
 }
 
