@@ -83,7 +83,7 @@ func (a *App) tellFolder(at location, projectID, folder string) {
 		return
 	}
 	if folder != "" {
-		a.printf("Folder %s and its subfolders now use this project\n", folder)
+		a.printf("Folder %s and its subfolders now use this project\n", printable(folder))
 	} else {
 		a.printf("This folder is not associated with the project (it is your home directory or contains it): run hola login in the folder of a project\n")
 	}
@@ -147,7 +147,7 @@ func (a *App) loginKnown(ctx context.Context, at location) (done bool, err error
 	}
 	from := string(at.Source)
 	if at.Source == deploy.FromFolder {
-		from = "the folder " + at.Folder
+		from = "the folder " + printable(at.Folder)
 	}
 	a.printf("Already logged in to %s: project %s (from %s), with a key that works\n", ep.Domain, at.ProjectID, from)
 	a.printf("To choose another project: hola login --browser. For a new key: hola login --new-key\n")
@@ -433,7 +433,7 @@ func (a *App) cmdWhoami(ctx context.Context, args []string) error {
 		a.printf("%s on %s (%s, key from %s)\n", me.ProjectID, ep.Domain, me.Kind, src)
 		switch at.Source {
 		case deploy.FromFolder:
-			a.printf("project from the folder %s (hola login)\n", at.Folder)
+			a.printf("project from the folder %s (hola login)\n", printable(at.Folder))
 		case deploy.FromDefault:
 			a.printf("project from the last hola login: hola.yaml and this folder have none\n")
 		default:

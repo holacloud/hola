@@ -415,3 +415,21 @@ func TestInitUsesTheFolder(t *testing.T) {
 		t.Fatal(y)
 	}
 }
+
+// The name of a folder may come from a cloned repository: it must not drive
+// the terminal. Neither the answers of the platform.
+func TestTerminalIsNotDrivenByNames(t *testing.T) {
+	e, home := setupFolders(t)
+	t.Chdir(mkdir(t, home, "x\x1b[2J"))
+	for _, args := range [][]string{{"login", "--domain", "hola.test"}, {"login"}, {"whoami"}} {
+		if code := e.exec(context.Background(), args...); code != 0 { // exec looks for the escape
+			t.Fatal(args, e.err.String())
+		}
+	}
+	e.dev.poll = func(n int, w http.ResponseWriter) {
+		reply(w, 200, map[string]any{"status": "approved", "project": map[string]any{"id": "p\x1b[2J"}})
+	}
+	if code := e.exec(context.Background(), "login", "--browser"); code != ExitError || !strings.Contains(e.err.String(), "valid project") {
+		t.Fatal(code, e.err.String())
+	}
+}

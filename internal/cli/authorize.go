@@ -358,9 +358,9 @@ func (p *poller) wait(ctx context.Context, call func(context.Context, string) (*
 				p.a.note("the platform does not answer (" + e.Message + "); retrying")
 			}
 		case e.Code == "access_denied":
-			return nil, platform.Errorf("access_denied", "", "%s", e.Message)
+			return nil, platform.Errorf("access_denied", "", "%s", printable(e.Message))
 		case e.Code == "expired_token", e.Code == "already_used":
-			return nil, platform.Errorf(e.Code, "run the command again and approve it within a few minutes", "%s", e.Message)
+			return nil, platform.Errorf(e.Code, "run the command again and approve it within a few minutes", "%s", printable(e.Message))
 		default:
 			return nil, err
 		}

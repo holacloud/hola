@@ -74,7 +74,7 @@ func Select(dir, domainFlag string, env *manifest.Environment) Selection {
 	case assoc.ProjectID:
 	default:
 		if s.Source == FromManifest {
-			s.Warning = fmt.Sprintf("hola.yaml says %s and the folder %s is associated with %s: using hola.yaml", project, folder, assoc.ProjectID)
+			s.Warning = fmt.Sprintf("hola.yaml says %s and the folder %q is associated with %s: using hola.yaml", project, folder, assoc.ProjectID)
 		}
 		return s
 	}

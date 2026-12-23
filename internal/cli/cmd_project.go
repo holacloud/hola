@@ -256,7 +256,7 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	a.printf("Plan for %s: %s on %s\n", p.Env, p.ProjectID, p.Endpoint.Domain)
 	switch deploy.ProjectSource(p.ProjectSource) {
 	case deploy.FromFolder:
-		a.printf("  (the project of the folder %s, by hola login)\n", p.ProjectFolder)
+		a.printf("  (the project of the folder %s, by hola login)\n", printable(p.ProjectFolder))
 	case deploy.FromDefault:
 		a.printf("  (the project of the last hola login: hola.yaml and this folder have none)\n")
 	}

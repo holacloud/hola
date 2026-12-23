@@ -66,6 +66,8 @@ func (c *Client) Device() *DeviceClient {
 	return &DeviceClient{c: &d}
 }
 
+var projectIDFormat = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
 var userCodeFormat = regexp.MustCompile(`^[A-Z0-9]{2,12}(-[A-Z0-9]{2,12})?$`)
 
 // Start starts a request. A platform without this feature gives the error
@@ -118,8 +120,8 @@ func (d *DeviceClient) grant(ctx context.Context, path, code string) (*DeviceGra
 	if err := d.call(ctx, path, map[string]any{"device_code": code}, out); err != nil {
 		return nil, err
 	}
-	if out.Status == "approved" && out.Project.ID == "" {
-		return nil, Errorf("bad_response", "", "the platform approved the login without a project")
+	if out.Status == "approved" && !projectIDFormat.MatchString(out.Project.ID) {
+		return nil, Errorf("bad_response", "", "the platform approved the login without a valid project")
 	}
 	return out, nil
 }
