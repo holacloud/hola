@@ -68,7 +68,7 @@ project with a working key: there was nothing to approve. `hola login --browser
 --json` chooses another project. The login associates the folder (and its
 subfolders) with the project; `project_source` in `whoami`, `plan` and `deploy`
 tells where the project comes from: `hola.yaml`, `folder`, `default` (the last
-login: check it with the user before deploying)... Do not run `hola logout` or
+login: check it with the user before deploying). Do not run `hola logout` or
 `--new-key` unless asked: they revoke keys.
 
 The MCP server has no tool for this on purpose. After the login it uses the new
