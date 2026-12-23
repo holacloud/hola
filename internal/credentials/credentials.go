@@ -229,7 +229,7 @@ func Resolve(domain, projectID string) (platform.Credentials, Source, error) {
 	}
 	hint := fmt.Sprintf("run `hola login` (domain %s) or set HOLA_API_KEY and HOLA_API_SECRET", domain)
 	if projectID != "" {
-		hint = fmt.Sprintf("run `hola login` with an API key of %s (domain %s) or set HOLA_API_KEY and HOLA_API_SECRET", projectID, domain)
+		hint = fmt.Sprintf("run `hola login` and choose %s (domain %s) or set HOLA_API_KEY and HOLA_API_SECRET", projectID, domain)
 	}
 	if others := f.otherDomains(domain, projectID); len(others) > 0 {
 		hint = fmt.Sprintf("there is a key stored for %s: use `domain: %s` in the environment of hola.yaml, HOLA_DOMAIN=%s, or --domain %s in login and whoami. For %s, %s",

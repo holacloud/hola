@@ -42,8 +42,30 @@ Rules:
   writes `hola.yaml` and the code; then plan must show no changes.
 - Credentials come from `HOLA_API_KEY`/`HOLA_API_SECRET` or `hola login`
   (`~/.config/hola/credentials.json`). Never print, store or commit them, and
-  never ask the user to paste a secret into the conversation: ask them to run
-  `hola login` themselves.
+  never ask the user to paste a secret into the conversation: use the login
+  below.
+
+## Login and new projects
+
+A person approves in the browser; you only run the command and pass on the URL
+and the code. No secret goes through you.
+
+1. Run `hola login --json` **in the background** (it waits up to 10 minutes; add
+   `--domain <domain>` for another platform). For a new project, only if the user
+   asked for it: `hola projects create "<name>" --json`.
+2. The first line is `{"event":"authorize","verification_url_complete":...,
+   "user_code":...}`. Give the user both, and tell them to check that the page
+   shows that code. Never open the page or approve it yourself.
+3. The last line is `{"event":"logged_in"|"created","project_id":...}`, or
+   `{"event":"error","code":...}`: `access_denied` (the user said no: do not
+   insist), `expired_token` (run it again when the user is ready),
+   `device_login_unavailable` (old platform: the user creates an API key in the
+   console and runs `hola login --with-key`).
+4. Check `project_id` (`hola whoami --json`) before deploying.
+
+The MCP server has no tool for this on purpose. After the login it uses the new
+key without a restart. In CI (`CI` set) `hola login` never waits for a person:
+use `HOLA_API_KEY`/`HOLA_API_SECRET`.
 
 ## Local cloud: `hola dev`
 
@@ -187,7 +209,8 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `invalid_template` | `${db.x}` names a database that is not in `databases:` |
 | `manifest_not_found` | create `hola.yaml` (`hola init`) or pass the right `dir` |
 | `unknown_env` | use one of the environments listed in the hint |
-| `missing_credentials` | the user runs `hola login` or sets `HOLA_API_KEY`/`HOLA_API_SECRET` |
+| `missing_credentials` | `hola login` (see above) or `HOLA_API_KEY`/`HOLA_API_SECRET` |
+| `access_denied`, `expired_token`, `device_login_unavailable`, `person_required` | the login in the browser: see [Login and new projects](#login-and-new-projects) |
 | `unauthenticated`, `forbidden` | wrong or revoked key: new key in console > project > API keys |
 | `project_mismatch` | the key is of another project: fix `project_id` or the key (`hola_whoami`) |
 | `confirmation_required` | deploy needs `confirm: true` (CLI: `--yes` to delete without a terminal) |
@@ -209,4 +232,4 @@ orphans (a project managed by hand: consider `hola_pull`).
 
 CLI exit codes: 0 ok, 1 platform error, 2 usage/invalid manifest,
 3 credentials, 4 confirmation needed, 5 network, 10 `plan --exit-code` with
-changes.
+changes, 130 login interrupted (Ctrl+C).

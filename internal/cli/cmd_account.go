@@ -33,6 +33,41 @@ func (a *App) endpointFor(c *common, domainFlag string) (platform.Endpoint, stri
 	return platform.ResolveEndpoint(""), "", ""
 }
 
+const loginUsage = `Usage: hola login [--domain d]
+
+Shows a page and a code: a person approves in the browser, choosing a project,
+and an API key of that project is stored here (never printed). It works over
+SSH (open the page on any machine) and without a terminal.
+With --json: one event per line (authorize, logged_in, error).
+
+For CI and scripts, with a key of the console (no browser):
+  hola login --api-key <key> --api-secret-stdin
+  HOLA_API_KEY=... HOLA_API_SECRET=... hola login
+
+Flags:
+`
+
+// loginBrowser is hola login without a key: somebody approves it in a browser.
+func (a *App) loginBrowser(ctx context.Context, ep platform.Endpoint, env, envProject string, noBrowser bool) error {
+	res, err := a.authorize(ctx, ep, platform.DeviceRequest{Action: "login", ProjectID: envProject}, noBrowser)
+	if err != nil {
+		return err
+	}
+	if a.json {
+		a.event("logged_in", res.fields(ep.Domain))
+	} else {
+		name := res.ProjectID
+		if res.ProjectName != "" {
+			name = res.ProjectName + " (" + res.ProjectID + ")"
+		}
+		a.printf("Logged in to %s: project %s\nAPI key %q stored in %s\n", ep.Domain, name, res.KeyName, res.Path)
+	}
+	if envProject != "" && envProject != res.ProjectID {
+		a.warnf("the environment %s of hola.yaml is %s, not the project you chose", env, envProject)
+	}
+	return nil
+}
+
 func (a *App) cmdLogin(ctx context.Context, args []string) error {
 	var c common
 	fs := a.flags("login", &c)
@@ -41,10 +76,25 @@ func (a *App) cmdLogin(ctx context.Context, args []string) error {
 	secret := fs.String("api-secret", "", "API secret (default $HOLA_API_SECRET; prefer --api-secret-stdin)")
 	secretStdin := fs.Bool("api-secret-stdin", false, "read the API secret from stdin")
 	noVerify := fs.Bool("no-verify", false, "store the key without checking it")
+	withKey := fs.Bool("with-key", false, "ask for an API key instead of using the browser")
+	browser := fs.Bool("browser", false, "authorize in the browser even with HOLA_API_KEY or CI set")
+	noBrowser := fs.Bool("no-browser", false, "print the URL to authorize this terminal, without opening it")
+	fs.Usage = func() { fmt.Fprint(a.Stderr, loginUsage); fs.PrintDefaults() }
 	if err := a.parse(fs, &c, args); err != nil {
 		return err
 	}
-	ep, _, _ := a.endpointFor(&c, *domain)
+	ep, env, envProject := a.endpointFor(&c, *domain)
+	keyGiven := *key != "" || *secret != "" || *secretStdin || *noVerify || *withKey
+	if *browser && keyGiven {
+		return platform.Errorf("usage", "run `hola login -h`", "--browser does not go with the flags of the API key")
+	}
+	if !keyGiven && (*browser || (os.Getenv("HOLA_API_KEY") == "" && os.Getenv("HOLA_API_SECRET") == "" && !unattended())) {
+		err := a.loginBrowser(ctx, ep, env, envProject, *noBrowser)
+		if platform.AsError(err) == nil || platform.AsError(err).Code != "device_login_unavailable" || !a.TTY || a.json {
+			return a.finish(err)
+		}
+		a.warnf("%v: using an API key (console > project > API keys)", err)
+	}
 	if *key == "" {
 		*key = os.Getenv("HOLA_API_KEY")
 	}
@@ -81,7 +131,7 @@ func (a *App) cmdLogin(ctx context.Context, args []string) error {
 		}
 	}
 	if *key == "" || *secret == "" {
-		return platform.Errorf("missing_credentials", "pass --api-key and --api-secret-stdin (or set HOLA_API_KEY and HOLA_API_SECRET); create keys in the console > project > API keys", "API key and secret are required")
+		return platform.Errorf("missing_credentials", "pass --api-key and --api-secret-stdin (or set HOLA_API_KEY and HOLA_API_SECRET); create keys in the console > project > API keys, or run `hola login` where a person can use a browser", "API key and secret are required")
 	}
 	k := credentials.Key{APIKey: *key, APISecret: *secret}
 	if !*noVerify {

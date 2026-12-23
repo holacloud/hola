@@ -12,7 +12,8 @@ y ninguna pregunta interactiva salvo en un terminal y sin `--yes`.
 
 ```sh
 hola init                 # escribe un hola.yaml mínimo
-hola login                # guarda la API key del proyecto
+hola login                # autoriza este terminal en el navegador
+hola projects create web  # o crea un proyecto, también desde el navegador
 hola plan                 # qué cambiaría
 hola deploy               # aplica hola.yaml
 hola open                 # URL del proyecto
@@ -40,13 +41,18 @@ Versión en el binario: `go build -ldflags "-X github.com/holacloud/hola/interna
 
 ## Primeros pasos
 
-1. Crea un proyecto en la consola y una **API key del proyecto**
-   (consola > proyecto > API keys).
+1. Autoriza este terminal. `hola login` muestra una página y un código; en el
+   navegador, con tu sesión, compruebas el código, eliges un proyecto (o creas
+   uno) y autorizas. La API key se guarda sin mostrarse:
+
+   ```sh
+   hola login                          # --domain <dominio> para otra instalación
+   ```
+
 2. En el directorio del proyecto:
 
    ```sh
-   hola init --project mi-web          # usa el proyecto de la key si ya hay una
-   hola login --api-key <key> --api-secret-stdin <<<"<secret>"
+   hola init --project mi-web          # usa el proyecto que has elegido
    ```
 
 3. Edita `hola.yaml`, comprueba y despliega:
@@ -299,7 +305,9 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 |---|---|
 | `hola init [--project n] [--env prod] [--project-id id] [--domain d] [--force]` | Escribe un `hola.yaml` mínimo. Sin `--project-id` usa el proyecto de la API key guardada (si la hay). No sobrescribe sin `--force`. |
 | `hola validate` | Comprueba el manifiesto, los ficheros y los marcadores. `{"valid","errors","warnings"}` con `--json`. |
-| `hola login [--domain d] [--api-key k] [--api-secret-stdin]` | Comprueba la key (`GET lambda.<dominio>/me`) y la guarda en `~/.config/hola/credentials.json` (permisos 0600) por dominio y proyecto. Sin flags la pide si hay terminal. |
+| `hola login [--domain d] [--no-browser]` | Autoriza este terminal en el navegador y guarda una API key del proyecto elegido en `~/.config/hola/credentials.json` (permisos 0600), por dominio y proyecto (ver [Login en el navegador](#login-en-el-navegador)). |
+| `hola login --api-key k --api-secret-stdin`, `--with-key` | Sin navegador, para CI y scripts: comprueba una key de la consola (`GET lambda.<dominio>/me`) y la guarda. Con `HOLA_API_KEY` y `HOLA_API_SECRET` definidas, `hola login` guarda esas. `--with-key` la pide en el terminal. |
+| `hola projects create <nombre> [--domain d] [--no-browser]` | Crea un proyecto, que apruebas en el navegador, y guarda una API key suya. |
 | `hola logout [--domain d] [--project-id id]` | Borra las keys guardadas. |
 | `hola whoami` | Proyecto y tipo de credencial que ve la plataforma; avisa (salida 3) si la key no es del proyecto del entorno. |
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
@@ -313,6 +321,35 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola mcp` | Servidor MCP por stdio para agentes de IA (ver [Servidor MCP](#servidor-mcp)). |
 | `hola docs` | Imprime la guía para agentes de IA ([`AGENTS.md`](AGENTS.md)). |
 | `hola version` | Versión. |
+
+### Login en el navegador
+
+```
+$ hola login
+Your browser is opening this page to authorize this terminal on hola.cloud:
+
+  https://auth.hola.cloud/device#code=BCDF-GHJK
+
+It must show this code:
+
+  BCDF-GHJK
+```
+
+- El código caduca en 10 minutos y sirve una vez. Autoriza solo si acabas de
+  ejecutar tú la orden y el código es el mismo.
+- La key se llama `hola CLI · <equipo>` y está con las demás API keys del
+  proyecto: bórrala allí para quitarle el acceso a ese equipo. `hola logout`
+  solo la borra de este equipo.
+- Por SSH (o sin pantalla) no abre el navegador: abre tú la página en cualquier
+  dispositivo. La página avisa de que la petición viene de otra red.
+- Si se corta la red, sigue intentándolo. Con Ctrl+C cancela la petición (salida
+  130).
+- Con `--json`, un evento por línea: `authorize` (URL y código), `notice`,
+  `logged_in` o `created`, y `error` (`code`, `message`, `hint`).
+- En CI (variable `CI`) nunca espera a una persona: falla con
+  `missing_credentials` si no hay key. `--browser` lo fuerza.
+- Una plataforma anterior no lo tiene (`device_login_unavailable`): en un
+  terminal pide la API key como antes.
 
 ### `plan` y `deploy`
 
@@ -538,8 +575,8 @@ hola open --env staging
 
 ## Uso por agentes de IA
 
-- Usa siempre `--json`: un único documento JSON en stdout por comando (`logs`:
-  un evento JSON por línea).
+- Usa siempre `--json`: un único documento JSON en stdout por comando (`logs`,
+  el login en el navegador y `projects create`: un evento JSON por línea).
 - Errores: `{"code", "message", "hint"}` en stdout con `--json` (en stderr sin
   `--json`), más `status`, `service` y `request` si vienen de la plataforma.
   `deploy --json` que falla a mitad devuelve `{"ok": false, "applied": [...],
@@ -551,10 +588,11 @@ hola open --env staging
   | 0 | bien |
   | 1 | error de la plataforma o inesperado (`routers_unavailable`, conflictos de `pull`...) |
   | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `unknown_secret`) |
-  | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`) |
+  | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`, `access_denied`, `expired_token`, `device_login_unavailable`, `person_required`) |
   | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`; `app_mismatch`: `--replace-app <app>`) |
   | 5 | la plataforma no responde (`network_error`, `dns_error`) |
   | 10 | `plan --exit-code` con cambios pendientes |
+  | 130 | login interrumpido con Ctrl+C (`interrupted`) |
 
 - Flujo recomendado: `hola validate --json` → `hola plan --json` (revisa
   `changes[].action`, `summary`, `warnings`) → `hola deploy --json` →
@@ -624,6 +662,10 @@ Seguridad:
   lo piden.
 - Los routers que no son de `hola` (`proxy`...) se listan sin `config` ni
   cabeceras.
+- No hay herramienta para iniciar sesión ni crear proyectos: con qué proyecto
+  trabaja el servidor lo decide una persona, que ejecuta `hola login` (o el
+  agente lo ejecuta en segundo plano y le pasa la URL y el código) y lo aprueba
+  en el navegador. El servidor usa la key nueva sin reiniciarse.
 - No hay herramienta para guardar secretos: los valores nunca pasan por el
   agente. Si el plan tiene `missing`, el usuario ejecuta `hola secrets set
   NOMBRE` en su terminal.

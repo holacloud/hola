@@ -56,6 +56,10 @@ Safety:
   - Credentials come from HOLA_API_KEY/HOLA_API_SECRET or hola login, like
     the CLI, and are never returned.
   - hola_deploy needs confirm: true; prune deletes the orphans of the plan.
+  - There is no tool to log in or to create projects: which project the
+    server works on is the choice of a person, who runs hola login (or hola
+    projects create) and approves it in the browser. The server uses the new
+    key at once, without a restart.
   - There is no tool to set secrets: secret values must not go through the
     agent. The user runs hola secrets set NAME in a terminal.
 `
@@ -64,7 +68,8 @@ const mcpInstructions = `Operate the hola.cloud project described by hola.yaml i
 Safe workflow: hola_validate -> hola_plan (review and tell the user the changes) -> hola_deploy with confirm: true -> hola_plan shows no changes -> hola_logs to check.
 Use prune only when the user asked to delete resources. Read hola://docs for the manifest reference and common errors.
 Secrets (plan action missing): ask the user to run hola secrets set NAME in a terminal; never handle secret values.
-Credentials come from the server environment (HOLA_API_KEY/HOLA_API_SECRET or hola login): never ask the user to paste secrets.`
+Credentials come from the server environment (HOLA_API_KEY/HOLA_API_SECRET or hola login): never ask the user to paste secrets.
+Without credentials (missing_credentials) ask the user to run hola login in a terminal, or run hola login --json yourself in the background if you can run commands, and give the user the URL and the code it prints: they approve in the browser and the key is stored without passing through you. hola projects create NAME does the same with a new project: only when the user asked for one.`
 
 // Bounds of the tool outputs.
 const (

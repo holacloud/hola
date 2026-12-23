@@ -35,6 +35,7 @@ const (
 	ExitConfirm      = 4 // confirmation needed (use --yes)
 	ExitNetwork      = 5 // platform not reachable
 	ExitPlanChanges  = 10
+	ExitCanceled     = 130 // Ctrl+C
 	exitCodeNotFound = ExitError
 )
 
@@ -69,9 +70,10 @@ func commands() []command {
 	return []command{
 		{"init", "write a minimal hola.yaml", (*App).cmdInit},
 		{"validate", "check hola.yaml and the files it points to", (*App).cmdValidate},
-		{"login", "store an API key for a platform domain", (*App).cmdLogin},
+		{"login", "authorize this terminal in the browser, or store an API key", (*App).cmdLogin},
 		{"logout", "remove stored API keys", (*App).cmdLogout},
 		{"whoami", "show the project of the API key", (*App).cmdWhoami},
+		{"projects", "create a project (approved in the browser)", (*App).cmdProjects},
 		{"plan", "show what deploy would change", (*App).cmdPlan},
 		{"deploy", "apply hola.yaml to an environment", (*App).cmdDeploy},
 		{"logs", "show the logs of the project", (*App).cmdLogs},
@@ -170,10 +172,13 @@ func exitCode(e *platform.Error) int {
 	switch e.Code {
 	case "usage", "invalid_manifest", "invalid_template", "unknown_env", "manifest_not_found", "file_exists", "unknown_secret", "no_containers", "missing_secrets":
 		return ExitUsage
-	case "missing_credentials", "unauthenticated", "project_mismatch", "project_required", "forbidden":
+	case "missing_credentials", "unauthenticated", "project_mismatch", "project_required", "forbidden",
+		"access_denied", "expired_token", "already_used", "person_required", "device_login_unavailable":
 		return ExitAuth
 	case "confirmation_required", "app_mismatch":
 		return ExitConfirm
+	case "interrupted":
+		return ExitCanceled
 	case "network_error", "dns_error", "dev_not_running":
 		return ExitNetwork
 	}
