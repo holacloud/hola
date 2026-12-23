@@ -591,7 +591,7 @@ func TestPlatformErrorDuringApplyIsReported(t *testing.T) {
 	if _, s, code := e.run("deploy"); code != 0 {
 		t.Fatal(s)
 	}
-	os.WriteFile(filepath.Join(e.dir, "api", "load.js"), []byte("SYNTAX ERROR"), 0o644)
+	os.WriteFile(filepath.Join(e.dir, "api", "load.js"), []byte("// SYNTAX ERROR"), 0o644) // valid JS that the fake refuses
 	out, _, code := e.run("deploy", "--json")
 	if code != ExitError {
 		t.Fatalf("exit %d", code)

@@ -211,6 +211,11 @@ func Deploy(ctx context.Context, o Options) (*Result, error) {
 		return res, err
 	}
 	if !p.HasChanges() {
+		if !o.DryRun {
+			if err := p.RecordApp(ctx); err != nil {
+				logf("warning: could not record the app in the project: %v", err)
+			}
+		}
 		logf("no changes: %s is up to date", envName)
 		return res, nil
 	}

@@ -32,6 +32,8 @@ type Input struct {
 	Existing    *manifest.Manifest
 	Force       bool // overwrite local files and manifest entries that differ
 	SkipRouters bool
+
+	app string // recorded in the project by the last deploy
 }
 
 // FileAction is what happened to a local file.
@@ -92,6 +94,7 @@ func Pull(ctx context.Context, c *platform.Client, in Input) (*Result, error) {
 		return nil, err
 	}
 	buildSections(st, m, in.ProjectID, remote, res)
+	in.app = st.App
 
 	// lambda code
 	for _, l := range remote.Lambdas {
@@ -303,7 +306,12 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 	}
 	original, err := os.ReadFile(mpath)
 	if errors.Is(err, fs.ErrNotExist) {
-		project := filepath.Base(absDir(in.Dir))
+		// the app recorded by the last deploy, so the pulled manifest is
+		// the same app for `hola plan`
+		project := in.app
+		if project == "" {
+			project = filepath.Base(absDir(in.Dir))
+		}
 		m := &manifest.Manifest{
 			Project:      project,
 			Environments: map[string]manifest.Environment{in.Env: envEntry},

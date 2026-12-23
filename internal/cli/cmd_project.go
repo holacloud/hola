@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/holacloud/hola/internal/credentials"
 	"github.com/holacloud/hola/internal/deploy"
 	"github.com/holacloud/hola/internal/devcloud"
+	"github.com/holacloud/hola/internal/jscheck"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/plan"
 	"github.com/holacloud/hola/internal/platform"
@@ -78,6 +80,16 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 			}
 		}
 	}
+	if *projectID == "" && *domain == "" {
+		// keys of another platform only: the environment would be for the
+		// wrong one
+		ep := platform.ResolveEndpoint("")
+		if _, _, err := credentials.Resolve(ep.Domain, ""); err != nil {
+			if others := credentials.Domains(); len(others) > 0 {
+				a.warnf("this environment is for %s, but the stored keys are for %s: use `hola init --domain %s` for that platform", ep.Domain, strings.Join(others, ", "), others[0])
+			}
+		}
+	}
 	if *projectID == "" {
 		*projectID = `""`
 		note = "   # empty: the project of your API key (hola login) or $HOLA_PROJECT_ID"
@@ -112,7 +124,9 @@ func (a *App) cmdValidate(ctx context.Context, args []string) error {
 	if err != nil {
 		errs = []string{err.Error()}
 	} else {
-		errs = m.Validate()
+		if errs = m.Validate(); len(errs) == 0 {
+			errs = jscheck.Lambdas(m)
+		}
 		warnings = append(warnings, m.Warnings...)
 	}
 	if errs == nil {
@@ -128,7 +142,14 @@ func (a *App) cmdValidate(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.Stderr, "error: %s\n", e)
 		}
 		if len(errs) == 0 {
-			a.printf("%s is valid\n", c.manifest)
+			switch len(warnings) {
+			case 0:
+				a.printf("%s is valid\n", c.manifest)
+			case 1:
+				a.printf("%s is valid, with 1 warning\n", c.manifest)
+			default:
+				a.printf("%s is valid, with %d warnings\n", c.manifest, len(warnings))
+			}
 		}
 	}
 	if len(errs) > 0 {
@@ -186,6 +207,7 @@ func (a *App) cmdPlan(ctx context.Context, args []string) error {
 		return err
 	}
 	if a.json {
+		withManifestWarnings(p, t.Manifest)
 		a.emitJSON(p)
 	} else {
 		a.printPlan(p, *pf.verbose)
@@ -194,6 +216,12 @@ func (a *App) cmdPlan(ctx context.Context, args []string) error {
 		return exitError{ExitPlanChanges}
 	}
 	return nil
+}
+
+// withManifestWarnings adds the warnings of the manifest (schedules, unknown
+// keys) to the JSON output; in text mode loadManifest prints them.
+func withManifestWarnings(p *plan.Plan, m *manifest.Manifest) {
+	p.Warnings = append(append([]string{}, m.Warnings...), p.Warnings...)
 }
 
 const maxOrphansListed = 10
@@ -213,6 +241,9 @@ func (a *App) printChange(ch *plan.Change) {
 
 func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	a.printf("Plan for %s: %s on %s\n", p.Env, p.ProjectID, p.Endpoint.Domain)
+	if p.App != nil && p.App.Mismatch {
+		a.printf("\n  !! %s\n\n", p.App.Message())
+	}
 	// many orphans (a project managed by hand) are summarised
 	collapse := !verbose && p.Summary[plan.Orphan] > maxOrphansListed
 	hidden := 0
@@ -244,8 +275,31 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses until they are set)\n", s[plan.Missing])
 	}
 	for _, w := range p.Warnings {
+		if p.App != nil && p.App.Mismatch && w == p.App.Message() {
+			continue // already on top
+		}
 		a.warnf("%s", w)
 	}
+}
+
+// confirmApp stops a deploy that replaces the app of the project with
+// another one, unless the user names the app being replaced: --yes is not
+// enough. asked is true when the user just confirmed it on the terminal.
+func (a *App) confirmApp(p *plan.Plan, replace string, yes bool) (asked bool, err error) {
+	if p.App == nil || !p.App.Mismatch || replace == p.App.Deployed {
+		return false, nil
+	}
+	if replace == "" && !yes && a.TTY && !a.json {
+		fmt.Fprintf(a.Stderr, "Type the name of the app to replace (%s) to continue: ", p.App.Deployed)
+		line, _ := bufio.NewReader(a.Stdin).ReadString('\n')
+		if strings.TrimSpace(line) == p.App.Deployed {
+			return true, nil
+		}
+		return false, platform.Errorf("canceled", "", "deploy canceled")
+	}
+	return false, platform.Errorf("app_mismatch",
+		fmt.Sprintf("check project_id and the API key. If you renamed the app or want to replace it, add --replace-app %q (--yes does not cover it)", p.App.Deployed),
+		"%s", p.App.Message())
 }
 
 func (a *App) cmdDeploy(ctx context.Context, args []string) error {
@@ -254,6 +308,7 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 	pf := addPlanFlags(fs)
 	yes := fs.Bool("yes", false, "do not ask for confirmation (required to delete without a terminal)")
 	fs.BoolVar(yes, "y", false, "same as --yes")
+	replaceApp := fs.String("replace-app", "", "name of the app of the project to replace, when it is not the one of the manifest")
 	if err := a.parse(fs, &c, args); err != nil {
 		return err
 	}
@@ -269,13 +324,22 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !a.json {
+	if a.json {
+		withManifestWarnings(p, t.Manifest)
+	} else {
 		a.printPlan(p, *pf.verbose)
+	}
+	confirmed, err := a.confirmApp(p, *replaceApp, *yes)
+	if err != nil {
+		return err
 	}
 	if err := p.Blocked(); err != nil && p.HasChanges() {
 		return err
 	}
 	if !p.HasChanges() {
+		if err := p.RecordApp(ctx); err != nil && !a.json {
+			a.warnf("could not record the app in the project: %v", err)
+		}
 		if a.json {
 			a.emitJSON(deployOutput(p, nil, true))
 		} else {
@@ -283,7 +347,7 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 		}
 		return nil
 	}
-	if !*yes {
+	if !*yes && !(confirmed && !p.HasDeletes()) {
 		if a.TTY && !a.json {
 			if !a.confirm(fmt.Sprintf("Apply these changes to %s (%s)?", p.Env, p.ProjectID)) {
 				return platform.Errorf("canceled", "", "deploy canceled")
@@ -315,6 +379,9 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 		return nil
 	}
 	a.printf("Deployed %s: %d changes applied.\n", p.Env, len(applied))
+	if n := len(t.Manifest.Schedules); n > 0 {
+		a.warnf("%d schedules of hola.yaml were NOT deployed: the platform has no cron yet, nothing will call them", n)
+	}
 	if len(p.Hosts) > 0 {
 		a.printf("Hosts: %s (custom domains: add and verify them in the console)\n", strings.Join(p.Hosts, ", "))
 	}

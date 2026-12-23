@@ -167,6 +167,35 @@ func (f *File) Remove(domain, projectID string) bool {
 	return removed
 }
 
+// otherDomains lists the other domains with stored keys (with a key of
+// projectID, when it is given and some has it).
+func (f *File) otherDomains(domain, projectID string) []string {
+	var all, ofProject []string
+	for name, d := range f.Domains {
+		if d == nil || name == strings.ToLower(domain) || (d.Default == nil && len(d.Projects) == 0) {
+			continue
+		}
+		all = append(all, name)
+		if projectID != "" && d.Projects[projectID] != nil {
+			ofProject = append(ofProject, name)
+		}
+	}
+	if len(ofProject) > 0 {
+		all = ofProject
+	}
+	sort.Strings(all)
+	return all
+}
+
+// Domains lists the domains with stored keys.
+func Domains() []string {
+	f, err := Load()
+	if err != nil {
+		return nil
+	}
+	return f.otherDomains("", "")
+}
+
 // Source tells where the credentials came from.
 type Source string
 
@@ -201,6 +230,10 @@ func Resolve(domain, projectID string) (platform.Credentials, Source, error) {
 	hint := fmt.Sprintf("run `hola login` (domain %s) or set HOLA_API_KEY and HOLA_API_SECRET", domain)
 	if projectID != "" {
 		hint = fmt.Sprintf("run `hola login` with an API key of %s (domain %s) or set HOLA_API_KEY and HOLA_API_SECRET", projectID, domain)
+	}
+	if others := f.otherDomains(domain, projectID); len(others) > 0 {
+		hint = fmt.Sprintf("there is a key stored for %s: use `domain: %s` in the environment of hola.yaml, HOLA_DOMAIN=%s, or --domain %s in login and whoami. For %s, %s",
+			strings.Join(others, ", "), others[0], others[0], others[0], domain, hint)
 	}
 	return platform.Credentials{}, SourceNone, platform.Errorf("missing_credentials", hint, "no API key for %s", domain)
 }
