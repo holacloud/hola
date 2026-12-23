@@ -23,6 +23,7 @@ type Target struct {
 	ProjectID string             `json:"project_id"`
 	Endpoint  platform.Endpoint  `json:"endpoint"`
 	KeySource credentials.Source `json:"key_source"`
+	Selection Selection          `json:"-"`
 	Client    *platform.Client   `json:"-"`
 	Manifest  *manifest.Manifest `json:"-"`
 	Me        *platform.Me       `json:"-"`
@@ -49,15 +50,15 @@ func Resolve(m *manifest.Manifest, envFlag string) (*Target, error) {
 	if err != nil {
 		return nil, platform.Errorf("unknown_env", "environments: "+strings.Join(m.EnvNames(), ", "), "%v", err)
 	}
-	ep := platform.ResolveEndpoint(env.Domain)
-	// without project_id: $HOLA_PROJECT_ID (its stored key), else the
-	// project of the key in use (CheckIdentity fills it in)
-	projectID := env.ProjectFor()
+	// without project_id: $HOLA_PROJECT_ID (its stored key), the project of
+	// the folder, else the one of the key in use (CheckIdentity fills it in)
+	sel := Select(m.Dir, "", &env)
+	ep, projectID := sel.Endpoint, sel.ProjectID
 	creds, src, err := credentials.Resolve(ep.Domain, projectID)
 	if err != nil {
 		return nil, err
 	}
-	return &Target{Env: name, ProjectID: projectID, Endpoint: ep, KeySource: src, Client: NewClient(ep, creds), Manifest: m}, nil
+	return &Target{Env: name, ProjectID: projectID, Endpoint: ep, KeySource: src, Selection: sel, Client: NewClient(ep, creds), Manifest: m}, nil
 }
 
 // CheckIdentity makes sure the API key belongs to the project of the
@@ -106,6 +107,7 @@ func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.ProjectSource, p.ProjectFolder = string(t.Selection.Source), t.Selection.Folder
 	if m != t.Manifest {
 		p.SkipContainers(t.Manifest, "hola dev does not run containers (deploy to a hola.cloud project to try them)")
 	}

@@ -66,6 +66,9 @@ type Fake struct {
 	// Bearer records the bearer tokens received, in order.
 	Bearer []string
 
+	// Auth answers auth.<domain>; nil is a Glue without the device login.
+	Auth http.Handler
+
 	// ReplaceOnPut makes PUT replace an existing file (newer files service);
 	// when false every PUT adds a copy (older files service).
 	ReplaceOnPut bool
@@ -215,6 +218,14 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	service, _, _ := strings.Cut(host, ".")
+	if service == "auth" {
+		if f.Auth != nil {
+			f.Auth.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"error": "Method Not Allowed"}) // what Glue answered before
+		return
+	}
 
 	key, secret := r.Header.Get("Api-Key"), r.Header.Get("Api-Secret")
 	if u, p, ok := r.BasicAuth(); ok && service == "run" && strings.HasPrefix(r.URL.Path, "/v2/") {

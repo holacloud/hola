@@ -59,15 +59,19 @@ type Change struct {
 
 // Plan is the list of changes for an environment.
 type Plan struct {
-	Env       string            `json:"env"`
-	ProjectID string            `json:"project_id"`
-	Endpoint  platform.Endpoint `json:"endpoint"`
-	Prune     bool              `json:"prune"`
-	Changes   []*Change         `json:"changes"`
-	Summary   map[string]int    `json:"summary"`
-	Hosts     []string          `json:"hosts,omitempty"`
-	Warnings  []string          `json:"warnings"`
-	App       *App              `json:"app,omitempty"`
+	Env       string `json:"env"`
+	ProjectID string `json:"project_id"`
+	// ProjectSource tells who decided the project (deploy.ProjectSource) and
+	// ProjectFolder the associated folder, when it was a folder.
+	ProjectSource string            `json:"project_source,omitempty"`
+	ProjectFolder string            `json:"project_folder,omitempty"`
+	Endpoint      platform.Endpoint `json:"endpoint"`
+	Prune         bool              `json:"prune"`
+	Changes       []*Change         `json:"changes"`
+	Summary       map[string]int    `json:"summary"`
+	Hosts         []string          `json:"hosts,omitempty"`
+	Warnings      []string          `json:"warnings"`
+	App           *App              `json:"app,omitempty"`
 
 	ids *IDs
 	// blocked lists the secrets declared without a value in Glue: Apply

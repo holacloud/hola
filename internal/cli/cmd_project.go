@@ -70,13 +70,20 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 	}
 	note := ""
 	if *projectID == "" {
-		ep := platform.ResolveEndpoint(*domain)
-		if creds, _, err := credentials.Resolve(ep.Domain, ""); err == nil {
+		sel := deploy.Select(filepath.Dir(path), *domain, nil)
+		ep := sel.Endpoint
+		if creds, _, err := credentials.Resolve(ep.Domain, sel.ProjectID); err == nil {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if me, err := deploy.NewClient(ep, creds).Me(ctx); err == nil && me.ProjectID != "" {
 				*projectID = me.ProjectID
 				note = "   # project of the API key"
+				if sel.Folder != "" {
+					note = "   # project of the folder (hola login)"
+					if *domain == "" && os.Getenv("HOLA_DOMAIN") == "" && ep.Domain != platform.DefaultDomain {
+						*domain = ep.Domain
+					}
+				}
 			}
 		}
 	}
@@ -168,6 +175,9 @@ func (a *App) target(ctx context.Context, c *common) (*deploy.Target, error) {
 	if err != nil {
 		return nil, err
 	}
+	if t.Selection.Warning != "" {
+		a.warnf("%s", t.Selection.Warning)
+	}
 	if err := t.CheckIdentity(ctx); err != nil {
 		return nil, err
 	}
@@ -207,7 +217,7 @@ func (a *App) cmdPlan(ctx context.Context, args []string) error {
 		return err
 	}
 	if a.json {
-		withManifestWarnings(p, t.Manifest)
+		withManifestWarnings(p, t)
 		a.emitJSON(p)
 	} else {
 		a.printPlan(p, *pf.verbose)
@@ -220,8 +230,11 @@ func (a *App) cmdPlan(ctx context.Context, args []string) error {
 
 // withManifestWarnings adds the warnings of the manifest (schedules, unknown
 // keys) to the JSON output; in text mode loadManifest prints them.
-func withManifestWarnings(p *plan.Plan, m *manifest.Manifest) {
-	p.Warnings = append(append([]string{}, m.Warnings...), p.Warnings...)
+func withManifestWarnings(p *plan.Plan, t *deploy.Target) {
+	p.Warnings = append(append([]string{}, t.Manifest.Warnings...), p.Warnings...)
+	if w := t.Selection.Warning; w != "" {
+		p.Warnings = append([]string{w}, p.Warnings...)
+	}
 }
 
 const maxOrphansListed = 10
@@ -241,6 +254,12 @@ func (a *App) printChange(ch *plan.Change) {
 
 func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	a.printf("Plan for %s: %s on %s\n", p.Env, p.ProjectID, p.Endpoint.Domain)
+	switch deploy.ProjectSource(p.ProjectSource) {
+	case deploy.FromFolder:
+		a.printf("  (the project of the folder %s, by hola login)\n", printable(p.ProjectFolder))
+	case deploy.FromDefault:
+		a.printf("  (the project of the last hola login: hola.yaml and this folder have none)\n")
+	}
 	if p.App != nil && p.App.Mismatch {
 		a.printf("\n  !! %s\n\n", p.App.Message())
 	}
@@ -325,7 +344,7 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 		return err
 	}
 	if a.json {
-		withManifestWarnings(p, t.Manifest)
+		withManifestWarnings(p, t)
 	} else {
 		a.printPlan(p, *pf.verbose)
 	}
@@ -396,11 +415,13 @@ func deployOutput(p *plan.Plan, applied []*plan.Change, ok bool) map[string]any 
 		"ok":         ok,
 		"env":        p.Env,
 		"project_id": p.ProjectID,
-		"endpoint":   p.Endpoint,
-		"applied":    applied,
-		"plan":       p,
-		"hosts":      p.Hosts,
-		"warnings":   p.Warnings,
+		// who decided it: hola.yaml, folder, default...
+		"project_source": p.ProjectSource,
+		"endpoint":       p.Endpoint,
+		"applied":        applied,
+		"plan":           p,
+		"hosts":          p.Hosts,
+		"warnings":       p.Warnings,
 	}
 }
 
@@ -463,9 +484,16 @@ func (a *App) cmdPull(ctx context.Context, args []string) error {
 		if err != nil {
 			return platform.Errorf("unknown_env", "", "%v", err)
 		}
-		in.Env, in.ProjectID = name, env.ProjectFor()
-		ep := platform.ResolveEndpoint(env.Domain)
+		sel := deploy.Select(*dir, "", &env)
+		if sel.Warning != "" {
+			a.warnf("%s", sel.Warning)
+		}
+		ep := sel.Endpoint
+		in.Env, in.ProjectID = name, sel.ProjectID
 		in.Domain = env.Domain
+		if in.Domain == "" && os.Getenv("HOLA_DOMAIN") == "" {
+			in.Domain = ep.Domain // the platform of the folder goes with its project
+		}
 		creds, _, err := credentials.Resolve(ep.Domain, in.ProjectID)
 		if err != nil {
 			return err
@@ -479,12 +507,13 @@ func (a *App) cmdPull(ctx context.Context, args []string) error {
 		if in.Env == "" {
 			in.Env = "prod"
 		}
-		ep := platform.ResolveEndpoint("")
-		in.Domain = ep.Domain
+		sel := deploy.Select(*dir, "", nil)
+		ep := sel.Endpoint
+		in.Domain, in.ProjectID = ep.Domain, sel.ProjectID
 		if os.Getenv("HOLA_DOMAIN") != "" {
 			in.Domain = "" // local override, not part of the project
 		}
-		creds, _, err := credentials.Resolve(ep.Domain, "")
+		creds, _, err := credentials.Resolve(ep.Domain, in.ProjectID)
 		if err != nil {
 			return err
 		}
