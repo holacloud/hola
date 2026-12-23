@@ -85,6 +85,9 @@ func (a *App) cmdSecrets(ctx context.Context, args []string) error {
 		return err
 	}
 	m := t.Manifest
+	if t.Selection.Folder != "" && sub != "list" && !a.json {
+		fmt.Fprintf(a.Stderr, "Project %s on %s (the project of the folder %s, by hola login)\n", t.ProjectID, t.Endpoint.Domain, t.Selection.Folder)
+	}
 	switch sub {
 	case "set":
 		name := names[0]

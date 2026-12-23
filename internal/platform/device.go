@@ -35,17 +35,20 @@ type DeviceCode struct {
 	Interval                int    `json:"interval"`
 }
 
-// DeviceGrant is the answer to a poll.
+// DeviceProject is the project of an approved request.
+type DeviceProject struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Host string `json:"host"`
+}
+
+// DeviceGrant is the answer to a poll (without key) and to Key.
 type DeviceGrant struct {
-	Status    string `json:"status"` // pending, approved
-	APIKey    string `json:"api_key"`
-	APISecret string `json:"api_secret"`
-	KeyName   string `json:"key_name"`
-	Project   struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-		Host string `json:"host"`
-	} `json:"project"`
+	Status    string        `json:"status"` // pending, approved
+	APIKey    string        `json:"api_key"`
+	APISecret string        `json:"api_secret"`
+	KeyName   string        `json:"key_name"`
+	Project   DeviceProject `json:"project"`
 }
 
 // DeviceClient calls the device login of the endpoint of c.
@@ -105,31 +108,69 @@ func sameOrigin(base, u string) bool {
 	return err1 == nil && err2 == nil && plainURL.MatchString(u) && b.User == nil && a.Scheme == b.Scheme && a.Host == b.Host
 }
 
-func (d *DeviceClient) call(ctx context.Context, path, code string, out any) error {
-	_, err := d.c.Do(ctx, Request{Service: serviceAuth, Method: http.MethodPost, Path: path, Body: map[string]string{"device_code": code}}, out)
+func (d *DeviceClient) call(ctx context.Context, path string, body map[string]any, out any) error {
+	_, err := d.c.Do(ctx, Request{Service: serviceAuth, Method: http.MethodPost, Path: path, Body: body}, out)
 	return err
 }
 
-// Poll asks whether the request was approved. Repeating it after a lost
-// answer gives the same key.
-func (d *DeviceClient) Poll(ctx context.Context, code string) (*DeviceGrant, error) {
+func (d *DeviceClient) grant(ctx context.Context, path, code string) (*DeviceGrant, error) {
 	out := &DeviceGrant{}
-	if err := d.call(ctx, "/auth/device/token", code, out); err != nil {
+	if err := d.call(ctx, path, map[string]any{"device_code": code}, out); err != nil {
 		return nil, err
 	}
-	if out.Status == "approved" && (out.APIKey == "" || out.APISecret == "" || out.Project.ID == "") {
-		return nil, Errorf("bad_response", "", "the platform approved the login without a key")
+	if out.Status == "approved" && out.Project.ID == "" {
+		return nil, Errorf("bad_response", "", "the platform approved the login without a project")
 	}
 	return out, nil
+}
+
+// Poll asks whether the request was approved, and for which project. No key
+// exists yet.
+func (d *DeviceClient) Poll(ctx context.Context, code string) (*DeviceGrant, error) {
+	return d.grant(ctx, "/auth/device/token", code)
+}
+
+// Key creates the API key of an approved request. Repeating it after a lost
+// answer gives the same key.
+func (d *DeviceClient) Key(ctx context.Context, code string) (*DeviceGrant, error) {
+	out, err := d.grant(ctx, "/auth/device/key", code)
+	if err == nil && out.Status == "approved" && (out.APIKey == "" || out.APISecret == "") {
+		return nil, Errorf("bad_response", "", "the platform approved the login without a key")
+	}
+	return out, err
 }
 
 // Ack tells the platform that the key is stored: it can not be collected
 // again.
 func (d *DeviceClient) Ack(ctx context.Context, code string) error {
-	return d.call(ctx, "/auth/device/ack", code, nil)
+	return d.call(ctx, "/auth/device/ack", map[string]any{"device_code": code}, nil)
+}
+
+// Reuse ends an approved request without creating a key: this machine keeps
+// the one it has.
+func (d *DeviceClient) Reuse(ctx context.Context, code string) error {
+	return d.call(ctx, "/auth/device/ack", map[string]any{"device_code": code, "reuse": true}, nil)
 }
 
 // Cancel gives up the request; a key already created for it is deleted.
 func (d *DeviceClient) Cancel(ctx context.Context, code string) error {
-	return d.call(ctx, "/auth/device/cancel", code, nil)
+	return d.call(ctx, "/auth/device/cancel", map[string]any{"device_code": code}, nil)
+}
+
+// RevokeKey deletes from the platform the API key of the client, the only one
+// it can delete. The error unauthenticated means that it was not valid
+// already.
+func (c *Client) RevokeKey(ctx context.Context) error {
+	d := c.Device()
+	d.c.Credentials = c.Credentials
+	var out struct {
+		Status string `json:"status"`
+	}
+	if err := d.call(ctx, "/auth/device/revoke", map[string]any{}, &out); err != nil {
+		return err
+	}
+	if out.Status != "revoked" { // a Glue without it answers something else
+		return Errorf("device_login_unavailable", "", "%s can not revoke keys from here yet", c.Endpoint.Domain)
+	}
+	return nil
 }

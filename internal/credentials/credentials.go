@@ -19,6 +19,10 @@ import (
 type File struct {
 	Version int                `json:"version"`
 	Domains map[string]*Domain `json:"domains"`
+	// Directories are the projects of the folders where hola login was run,
+	// by real absolute path. Versions of hola before them drop the field
+	// when they save the file.
+	Directories map[string]Directory `json:"directories,omitempty"`
 }
 
 // Domain holds the keys of one platform domain: a default key (the last
@@ -33,7 +37,13 @@ type Key struct {
 	APIKey    string `json:"api_key"`
 	APISecret string `json:"api_secret"`
 	ProjectID string `json:"project_id,omitempty"`
+	// Source is SourceBrowser for the keys hola login created for this
+	// machine, which hola logout revokes. Others may be in use elsewhere.
+	Source string `json:"source,omitempty"`
 }
+
+// SourceBrowser: a key created by hola login in the browser.
+const SourceBrowser = "browser"
 
 // Dir returns the configuration directory: $HOLA_CONFIG_DIR, else
 // $XDG_CONFIG_HOME/hola, else ~/.config/hola.
@@ -153,18 +163,22 @@ func (f *File) Remove(domain, projectID string) bool {
 	if d.Default != nil && d.Default.ProjectID == projectID {
 		d.Default = nil
 		// another project key becomes the default
-		ids := make([]string, 0, len(d.Projects))
-		for id := range d.Projects {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		if len(ids) > 0 {
+		if ids := sortedIDs(d.Projects); len(ids) > 0 {
 			k := *d.Projects[ids[0]]
 			d.Default = &k
 		}
 		removed = true
 	}
 	return removed
+}
+
+func sortedIDs(m map[string]*Key) []string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // otherDomains lists the other domains with stored keys (with a key of

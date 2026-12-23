@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -23,89 +24,240 @@ var (
 	deviceFarewell  = 5 * time.Second  // to cancel or acknowledge after Ctrl+C
 	deviceMaxPause  = 30 * time.Second // between retries without network
 	deviceKeySettle = 500 * time.Millisecond
+	deviceKeyRetry  = 3 * time.Second // between checks of a key without network
 )
 
 // authorized is the project a person gave access to; its key is stored.
 type authorized struct {
-	ProjectID, ProjectName, Host string
-	KeyName                      string
-	Path                         string // credentials file
+	platform.DeviceProject
+	KeyName string // empty when reused
+	Reused  bool   // this machine already had a working key
+	Path    string // credentials file
+	Folder  string // associated folder, if any
 }
 
 func (r *authorized) fields(domain string) map[string]any {
-	return map[string]any{
-		"domain": domain, "project_id": r.ProjectID, "project_name": r.ProjectName, "host": r.Host,
-		"key_name": r.KeyName, "path": r.Path,
+	out := map[string]any{"domain": domain, "project_id": r.ID, "reused": r.Reused, "path": r.Path}
+	for k, v := range map[string]string{"project_name": r.Name, "host": r.Host, "key_name": r.KeyName, "folder": r.Folder} {
+		if v != "" {
+			out[k] = v
+		}
 	}
+	return out
+}
+
+// authorization is what authorize asks for.
+type authorization struct {
+	platform.DeviceRequest
+	noBrowser bool
+	// newKey creates a key even if this machine has one that works, which is
+	// revoked afterwards.
+	newKey bool
+	folder folderChoice
 }
 
 // authorize asks a person to approve req in their browser, waits, and stores
-// the API key it gets. The key is never printed. With --json it writes one
-// event per line; the instructions of the text mode go to stderr.
-func (a *App) authorize(ctx context.Context, ep platform.Endpoint, req platform.DeviceRequest, noBrowser bool) (*authorized, error) {
+// an API key of the project they chose: the one this machine already has, if
+// it works, else a new one. The key is never printed. With --json it writes
+// one event per line; the instructions of the text mode go to stderr.
+func (a *App) authorize(ctx context.Context, ep platform.Endpoint, req authorization) (*authorized, error) {
 	req.Host, _ = os.Hostname()
 	req.OS, req.Version = runtime.GOOS, BuildVersion()
-	client := deploy.NewClient(ep, platform.Credentials{})
-	dev := client.Device()
+	dev := deploy.NewClient(ep, platform.Credentials{}).Device()
 
 	// Before bothering anybody: the key must have a place to go
 	if _, err := credentials.Load(); err != nil {
 		return nil, err
 	}
-	code, err := dev.Start(ctx, req)
+	code, err := dev.Start(ctx, req.DeviceRequest)
 	if err != nil {
 		return nil, a.interrupted(ctx, err)
 	}
-	opened := !noBrowser && openBrowser(code.VerificationURLComplete)
+	opened := !req.noBrowser && openBrowser(code.VerificationURLComplete)
 	a.showCode(ep, code, opened)
 
-	cancel := func() error {
-		// ctx may be over (Ctrl+C)
+	// ctx may be over (Ctrl+C) when these are needed
+	farewell := func(f func(context.Context, string) error) error {
 		c, stop := context.WithTimeout(context.WithoutCancel(ctx), deviceFarewell)
 		defer stop()
-		return dev.Cancel(c, code.DeviceCode)
+		return f(c, code.DeviceCode)
 	}
-	grant, err := a.waitGrant(ctx, dev, code)
-	if err != nil {
+	giveUp := func(err error) error {
 		switch platform.AsError(err).Code {
 		case "access_denied", "expired_token", "already_used":
 		default: // Ctrl+C, no network...: nobody should approve it now
-			_ = cancel()
+			_ = farewell(dev.Cancel)
 		}
-		return nil, a.interrupted(ctx, err)
+		return a.interrupted(ctx, err)
 	}
-	path, err := storeKey(ep.Domain, credentials.Key{APIKey: grant.APIKey, APISecret: grant.APISecret, ProjectID: grant.Project.ID})
+	poll := &poller{a: a, code: code, interval: time.Duration(code.Interval) * devicePollUnit,
+		deadline: time.Now().Add(time.Duration(code.ExpiresIn)*devicePollUnit + deviceGrace)}
+	grant, err := poll.wait(ctx, dev.Poll)
 	if err != nil {
-		e := platform.Errorf("credentials_error", "fix the file or its directory and run the command again", "the key could not be stored, so it was deleted: %v", err)
-		if cancel() != nil {
-			e = platform.Errorf("credentials_error", fmt.Sprintf("delete the key %q in the console > project > API keys, fix the file or its directory and run the command again", printable(grant.KeyName)), "the key could not be stored: %v", err)
+		return nil, giveUp(err)
+	}
+	res := &authorized{DeviceProject: platform.DeviceProject{ID: grant.Project.ID, Name: printable(grant.Project.Name), Host: printable(grant.Project.Host)}}
+	res.Folder = req.folder.forProject(ep.Domain, res.ID)
+
+	previous, err := storedKey(ep.Domain, res.ID)
+	if err != nil {
+		return nil, giveUp(err)
+	}
+	if previous != nil && !req.newKey {
+		// Checked before a new one exists. Without network nobody knows:
+		// that is not a reason to create another key
+		works, err := a.keyWorks(ctx, ep, previous, 5)
+		if err != nil {
+			return nil, giveUp(err)
 		}
-		return nil, e
+		if works {
+			if res.Path, err = storeKey(ep.Domain, *previous, res.Folder); err != nil {
+				return nil, giveUp(platform.Errorf("credentials_error", "fix the file or its directory and run the command again", "the login could not be stored: %v", err))
+			}
+			_ = farewell(dev.Reuse) // without it, the request just expires
+			res.Reused = true
+			a.warnEnvKey()
+			return res, nil
+		}
+		previous = nil // not valid: nothing to revoke
+	}
+
+	poll.interval = 0
+	grant, err = poll.wait(ctx, dev.Key)
+	if err != nil {
+		return nil, giveUp(err)
+	}
+	key := credentials.Key{APIKey: grant.APIKey, APISecret: grant.APISecret, ProjectID: res.ID, Source: credentials.SourceBrowser}
+	res.KeyName = printable(grant.KeyName)
+	if res.Path, err = storeKey(ep.Domain, key, res.Folder); err != nil {
+		if farewell(dev.Cancel) != nil {
+			return nil, platform.Errorf("credentials_error", fmt.Sprintf("delete the key %q in %s, fix the file or its directory and run the command again", res.KeyName, keysPage(ep, res.ID)), "the key could not be stored: %v", err)
+		}
+		return nil, platform.Errorf("credentials_error", "fix the file or its directory and run the command again", "the key could not be stored, so it was deleted: %v", err)
 	}
 	// From here on it is done. Without the ack the platform only forgets the
 	// request a bit later.
-	done, stop := context.WithTimeout(context.WithoutCancel(ctx), deviceFarewell)
-	defer stop()
-	_ = dev.Ack(done, code.DeviceCode)
+	_ = farewell(dev.Ack)
 
 	a.checkKey(ctx, ep, grant)
+	if previous != nil && previous.APIKey != key.APIKey {
+		a.retire(ctx, ep, previous)
+	}
+	a.warnEnvKey()
+	return res, nil
+}
+
+func (a *App) warnEnvKey() {
 	if os.Getenv("HOLA_API_KEY") != "" || os.Getenv("HOLA_API_SECRET") != "" {
 		a.warnf("HOLA_API_KEY/HOLA_API_SECRET are set and win over the stored key: unset them to use it")
 	}
-	return &authorized{ProjectID: grant.Project.ID, ProjectName: printable(grant.Project.Name), Host: printable(grant.Project.Host),
-		KeyName: printable(grant.KeyName), Path: path}, nil
 }
 
-func storeKey(domain string, k credentials.Key) (string, error) {
+// retire revokes the key that another one has replaced on this machine.
+func (a *App) retire(ctx context.Context, ep platform.Endpoint, k *credentials.Key) {
+	switch r := a.revoke(ctx, ep, k); r.Status {
+	case keyRevoked, keyInactive:
+	case keyKept:
+		a.warnf("the previous key of %s was not created by hola login, so it is still active: if nothing else uses it, delete it in %s", k.ProjectID, keysPage(ep, k.ProjectID))
+	default:
+		a.warnf("the previous key of this machine is still active (%s): delete it in %s", r.Reason, keysPage(ep, k.ProjectID))
+	}
+}
+
+func storedKey(domain, projectID string) (*credentials.Key, error) {
+	f, err := credentials.Load()
+	if err != nil {
+		return nil, err
+	}
+	return f.Key(domain, projectID), nil
+}
+
+// storeKey saves the key as the default of the domain and associates folder,
+// if there is one.
+func storeKey(domain string, k credentials.Key, folder string) (string, error) {
 	f, err := credentials.Load()
 	if err != nil {
 		return "", err
 	}
 	f.Set(domain, k)
+	if folder != "" && k.ProjectID != "" {
+		f.Associate(folder, domain, k.ProjectID)
+	}
 	if err := f.Save(); err != nil {
 		return "", err
 	}
 	return credentials.Path()
+}
+
+// keyWorks asks the platform whether a key is valid for its project. An
+// error means that it is not known: no network, a suspended project...
+func (a *App) keyWorks(ctx context.Context, ep platform.Endpoint, k *credentials.Key, attempts int) (bool, error) {
+	c := deploy.NewClient(ep, platform.Credentials{APIKey: k.APIKey, APISecret: k.APISecret})
+	var err error
+	for i := 0; i < attempts; i++ {
+		if i > 0 && !sleep(ctx, deviceKeyRetry) {
+			return false, ctx.Err()
+		}
+		cctx, stop := context.WithTimeout(ctx, 10*time.Second)
+		var me *platform.Me
+		me, err = c.Me(cctx)
+		stop()
+		if err == nil {
+			return me.ProjectID == k.ProjectID, nil
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		e := platform.AsError(err)
+		if e.Status == 401 {
+			return false, nil
+		}
+		if e.Status != 0 && e.Status < 500 && e.Status != 429 {
+			return false, err
+		}
+	}
+	return false, err
+}
+
+// keysPage is where a person deletes the keys of a project.
+func keysPage(ep platform.Endpoint, projectID string) string {
+	return ep.URL("projects") + "/#projects/" + url.PathEscape(projectID) + "/apikeys"
+}
+
+// What revoke did with a key.
+const (
+	keyRevoked  = "revoked"
+	keyInactive = "already_inactive" // the platform did not accept it anymore
+	keyKept     = "kept"             // not created by hola login: maybe used elsewhere
+	keyActive   = "still_active"     // could not be revoked
+)
+
+type revocation struct {
+	ProjectID string `json:"project_id,omitempty"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
+	URL       string `json:"url,omitempty"` // where to delete it
+}
+
+// revoke deletes from the platform a key that hola login created for this
+// machine. Other keys are left alone.
+func (a *App) revoke(ctx context.Context, ep platform.Endpoint, k *credentials.Key) revocation {
+	r := revocation{ProjectID: k.ProjectID, Status: keyKept}
+	if k.Source != credentials.SourceBrowser {
+		return r
+	}
+	cctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	err := deploy.NewClient(ep, platform.Credentials{APIKey: k.APIKey, APISecret: k.APISecret}).RevokeKey(cctx)
+	switch {
+	case err == nil:
+		r.Status = keyRevoked
+	case platform.AsError(err).Status == 401:
+		r.Status = keyInactive
+	default:
+		r.Status, r.Reason, r.URL = keyActive, platform.AsError(err).Message, keysPage(ep, k.ProjectID)
+	}
+	return r
 }
 
 // checkKey warns when the new key does not work (it may need a moment to
@@ -164,40 +316,46 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// waitGrant polls until the person answers or the request expires. A network
-// cut is waited out: asking again after a lost answer gives the same key.
-func (a *App) waitGrant(ctx context.Context, dev *platform.DeviceClient, code *platform.DeviceCode) (*platform.DeviceGrant, error) {
-	interval := time.Duration(code.Interval) * devicePollUnit
-	deadline := time.Now().Add(time.Duration(code.ExpiresIn)*devicePollUnit + deviceGrace)
-	pause := interval
-	offline := false
+// poller repeats a call about a request until the person answers or the
+// request expires. A network cut is waited out: every call can be repeated.
+type poller struct {
+	a        *App
+	code     *platform.DeviceCode
+	interval time.Duration // before the first call and between calls
+	deadline time.Time
+	offline  bool
+}
+
+func (p *poller) wait(ctx context.Context, call func(context.Context, string) (*platform.DeviceGrant, error)) (*platform.DeviceGrant, error) {
+	regular := time.Duration(p.code.Interval) * devicePollUnit
+	pause := p.interval
+	p.interval = max(p.interval, regular)
 	for {
-		if !sleep(ctx, pause) {
+		if pause > 0 && !sleep(ctx, pause) {
 			return nil, ctx.Err()
 		}
-		grant, err := dev.Poll(ctx, code.DeviceCode)
+		grant, err := call(ctx, p.code.DeviceCode)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		pause = interval
+		pause = p.interval
 		e := platform.AsError(err)
 		switch {
 		case err == nil:
-			if offline {
-				offline = false
-				a.note("the platform answers again")
+			if p.offline {
+				p.offline = false
+				p.a.note("the platform answers again")
 			}
 			if grant.Status == "approved" {
 				return grant, nil
 			}
 		case e.Status == 429:
-			interval += interval
-			interval = min(interval, max(deviceMaxPause, time.Duration(code.Interval)*devicePollUnit))
-			pause = interval
+			p.interval = min(2*p.interval, max(deviceMaxPause, regular))
+			pause = p.interval
 		case e.Code == "network_error" || e.Code == "dns_error" || e.Status >= 500:
-			if !offline {
-				offline = true
-				a.note("the platform does not answer (" + e.Message + "); retrying")
+			if !p.offline {
+				p.offline = true
+				p.a.note("the platform does not answer (" + e.Message + "); retrying")
 			}
 		case e.Code == "access_denied":
 			return nil, platform.Errorf("access_denied", "", "%s", e.Message)
@@ -206,7 +364,7 @@ func (a *App) waitGrant(ctx context.Context, dev *platform.DeviceClient, code *p
 		default:
 			return nil, err
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(p.deadline) {
 			if err != nil {
 				return nil, err
 			}
@@ -269,7 +427,7 @@ const projectsUsage = `Usage:
 A project is created by a person: the command shows a page and a code, the
 person approves in the browser (and can change the name there), and the API
 key of the new project is stored like with hola login. It becomes the default
-key of the domain. With --json: one event per line (authorize, created, error).
+key of the domain, and this folder is associated with the project. With --json: one event per line (authorize, created, error).
 `
 
 func (a *App) cmdProjects(ctx context.Context, args []string) error {
@@ -303,8 +461,10 @@ func (a *App) cmdProjects(ctx context.Context, args []string) error {
 	if unattended() {
 		return a.finish(platform.Errorf("person_required", "run it in your terminal, or create the project in the console", "a project is created by a person in the browser, and this is a CI environment"))
 	}
-	ep, env, envProject := a.endpointFor(&c, *domain)
-	res, err := a.authorize(ctx, ep, platform.DeviceRequest{Action: "create_project", ProjectName: strings.TrimSpace(pos[1])}, *noBrowser)
+	at := a.locate(&c, *domain)
+	ep := at.Endpoint
+	res, err := a.authorize(ctx, ep, authorization{DeviceRequest: platform.DeviceRequest{Action: "create_project", ProjectName: strings.TrimSpace(pos[1])},
+		noBrowser: *noBrowser, folder: at.folder()})
 	if err != nil {
 		return a.finish(err)
 	}
@@ -312,13 +472,11 @@ func (a *App) cmdProjects(ctx context.Context, args []string) error {
 		a.event("created", res.fields(ep.Domain))
 		return nil
 	}
-	a.printf("Created project %s (%s)\n", res.ProjectName, res.ProjectID)
+	a.printf("Created project %s (%s)\n", res.Name, res.ID)
 	if res.Host != "" {
 		a.printf("Host: %s\n", res.Host)
 	}
 	a.printf("API key %q stored in %s: it is now the default for %s\n", res.KeyName, res.Path, ep.Domain)
-	if env != "" && envProject != "" {
-		a.warnf("the environment %s of hola.yaml is %s, not the new project: change its project_id to deploy there", env, envProject)
-	}
+	a.tellFolder(at, res.ID, res.Folder)
 	return nil
 }

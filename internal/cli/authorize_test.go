@@ -26,6 +26,9 @@ type fakeDevice struct {
 	calls  []string
 	n      int
 	start  func(w http.ResponseWriter) bool
+	key    func(w http.ResponseWriter) // creates the key
+	revoke func(w http.ResponseWriter, r *http.Request)
+	reused int
 	poll   func(n int, w http.ResponseWriter)
 }
 
@@ -42,6 +45,22 @@ func (d *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	n := d.n
 	d.mu.Unlock()
+	if r.URL.Path == "/auth/device/revoke" {
+		if len(in) != 0 { // nothing but the key itself can be named
+			w.WriteHeader(500)
+			return
+		}
+		d.mu.Lock()
+		f := d.revoke
+		d.mu.Unlock()
+		f(w, r)
+		return
+	}
+	if in["reuse"] == true {
+		d.mu.Lock()
+		d.reused++
+		d.mu.Unlock()
+	}
 	if r.Header.Get("Api-Key") != "" || r.URL.RawQuery != "" || (r.URL.Path != "/auth/device" && in["device_code"] != testDeviceCode) {
 		w.WriteHeader(500)
 		return
@@ -55,9 +74,17 @@ func (d *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"verification_url": "http://auth.hola.test/device", "verification_url_complete": "http://auth.hola.test/device#code=BCDF-GHJK"})
 	case "/auth/device/token":
 		d.poll(n, w)
+	case "/auth/device/key":
+		d.key(w)
 	default:
 		reply(w, 200, map[string]any{"status": "ok"})
 	}
+}
+
+func (d *fakeDevice) onRevoke(f func(w http.ResponseWriter, r *http.Request)) {
+	d.mu.Lock()
+	d.revoke = f
+	d.mu.Unlock()
 }
 
 func (d *fakeDevice) called(path string) int {
@@ -98,6 +125,7 @@ func setupDevice(t *testing.T) *deviceEnv {
 	e := &deviceEnv{env: setup(t), dev: &fakeDevice{}, browser: true}
 	e.fake.Key = platform.Credentials{APIKey: "key-of-the-test", APISecret: "secret-of-the-test"}
 	e.fake.Auth = e.dev
+	e.dev.key = e.giveKey
 	e.dev.poll = func(n int, w http.ResponseWriter) {
 		if n < 3 {
 			reply(w, 200, map[string]any{"status": "pending"})
@@ -119,6 +147,10 @@ func setupDevice(t *testing.T) *deviceEnv {
 }
 
 func (e *deviceEnv) approve(w http.ResponseWriter) {
+	reply(w, 200, map[string]any{"status": "approved", "project": map[string]any{"id": projectID, "name": "Mi tienda\x1b[2J", "host": "red-fox.hola.test"}})
+}
+
+func (e *deviceEnv) giveKey(w http.ResponseWriter) {
 	reply(w, 200, map[string]any{"status": "approved", "api_key": e.fake.Key.APIKey, "api_secret": e.fake.Key.APISecret, "key_name": "hola CLI · laptop",
 		"project": map[string]any{"id": projectID, "name": "Mi tienda\x1b[2J", "host": "red-fox.hola.test"}})
 }
@@ -130,6 +162,9 @@ func (e *deviceEnv) exec(ctx context.Context, args ...string) int {
 	code := a.Run(ctx, args)
 	all := e.out.String() + e.err.String()
 	for _, secret := range []string{e.fake.Key.APISecret, e.fake.Key.APIKey, testDeviceCode, "\x1b"} {
+		if secret == e.fake.Key.APIKey && args[0] == "whoami" {
+			continue // its id is apikey:<API key>, never the secret
+		}
 		if strings.Contains(all, secret) {
 			e.t.Errorf("the output has %q: %s", secret, all)
 		}
@@ -192,6 +227,9 @@ func TestLoginWithTheBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.dev.n = 0
+	if err := os.Remove(p); err != nil { // another machine
+		t.Fatal(err)
+	}
 	if code := e.exec(context.Background(), "login", "--json", "--no-browser"); code != 0 {
 		t.Fatal(e.out.String())
 	}
@@ -313,14 +351,20 @@ func TestLoginSurvivesErrorsAndCuts(t *testing.T) {
 			replyError(w, 429, "slow_down")
 		case 2:
 			replyError(w, 503, "unavailable")
-		case 3, 4: // the connection breaks, maybe with the key in the answer
-			c, _, err := w.(http.Hijacker).Hijack()
-			if err == nil {
-				c.Close()
-			}
+		case 3, 4:
+			hangUp(w)
 		default:
 			e.approve(w)
 		}
+	}
+	lost := false
+	e.dev.key = func(w http.ResponseWriter) {
+		if !lost { // the answer with the key gets lost
+			lost = true
+			hangUp(w)
+			return
+		}
+		e.giveKey(w)
 	}
 	if code := e.exec(context.Background(), "login", "--domain", "hola.test", "--json"); code != 0 || stored(t) == nil {
 		t.Fatal(code, e.out.String())
@@ -331,8 +375,14 @@ func TestLoginSurvivesErrorsAndCuts(t *testing.T) {
 			notices++
 		}
 	}
-	if notices != 2 { // it does not answer, it answers again
+	if notices != 4 { // it does not answer, it answers again; twice
 		t.Fatal(e.out.String())
+	}
+}
+
+func hangUp(w http.ResponseWriter) {
+	if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		c.Close()
 	}
 }
 
@@ -357,11 +407,10 @@ func TestLoginInterrupted(t *testing.T) {
 func TestLoginThatCanNotStoreTheKeyDeletesIt(t *testing.T) {
 	e := setupDevice(t)
 	dir := t.TempDir()
-	t.Setenv("HOLA_CONFIG_DIR", filepath.Join(dir, "file", "hola"))
-	poll := e.dev.poll
-	e.dev.poll = func(n int, w http.ResponseWriter) {
-		_ = os.WriteFile(filepath.Join(dir, "file"), nil, 0o600) // a file where the directory goes
-		poll(n, w)
+	t.Setenv("HOLA_CONFIG_DIR", filepath.Join(dir, "conf"))
+	e.dev.key = func(w http.ResponseWriter) {
+		_ = os.WriteFile(filepath.Join(dir, "conf"), nil, 0o600) // a file where the directory goes
+		e.giveKey(w)
 	}
 	if code := e.exec(context.Background(), "login", "--domain", "hola.test"); code != ExitError {
 		t.Fatal(code)
@@ -375,6 +424,7 @@ func TestLoginThatCanNotStoreTheKeyDeletesIt(t *testing.T) {
 func TestVerificationURLIsOfThePlatform(t *testing.T) {
 	e := setupDevice(t)
 	for _, bad := range []string{"https://evil.test/device", "file:///etc/passwd", "http://auth.hola.test@evil.test/", "http://auth.hola.test/\x1b[2J", "-x"} {
+		t.Setenv("HOLA_CONFIG_DIR", t.TempDir())
 		e.dev.start = func(w http.ResponseWriter) bool {
 			reply(w, 200, map[string]any{"device_code": testDeviceCode, "user_code": "BCDF-GHJK", "expires_in": 600, "interval": 5, "verification_url": bad, "verification_url_complete": bad})
 			return true
