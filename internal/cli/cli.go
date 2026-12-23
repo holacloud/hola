@@ -18,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/holacloud/hola/internal/deploy"
+	"github.com/holacloud/hola/internal/jscheck"
 	"github.com/holacloud/hola/internal/manifest"
 	"github.com/holacloud/hola/internal/platform"
 )
@@ -75,7 +76,7 @@ func commands() []command {
 		{"deploy", "apply hola.yaml to an environment", (*App).cmdDeploy},
 		{"logs", "show the logs of the project", (*App).cmdLogs},
 		{"pull", "export the project into hola.yaml and files", (*App).cmdPull},
-		{"secrets", "store, list or delete the secrets of the containers", (*App).cmdSecrets},
+		{"secrets", "store, list or delete the secrets of the project", (*App).cmdSecrets},
 		{"open", "print the URL of the project", (*App).cmdOpen},
 		{"dev", "run a local hola.cloud and redeploy on changes", (*App).cmdDev},
 		{"mcp", "run the MCP server for AI agents (stdio)", (*App).cmdMcp},
@@ -171,7 +172,7 @@ func exitCode(e *platform.Error) int {
 		return ExitUsage
 	case "missing_credentials", "unauthenticated", "project_mismatch", "project_required", "forbidden":
 		return ExitAuth
-	case "confirmation_required":
+	case "confirmation_required", "app_mismatch":
 		return ExitConfirm
 	case "network_error", "dns_error", "dev_not_running":
 		return ExitNetwork
@@ -267,7 +268,11 @@ func (a *App) loadManifestFor(path, env string) (*manifest.Manifest, error) {
 		dev.Environments = map[string]manifest.Environment{"dev": {ProjectID: "project-dev"}}
 		check = &dev
 	}
-	if errs := check.Validate(); len(errs) > 0 {
+	errs := check.Validate()
+	if len(errs) == 0 {
+		errs = jscheck.Lambdas(m)
+	}
+	if len(errs) > 0 {
 		msg := errs[0]
 		if len(errs) > 1 {
 			msg = fmt.Sprintf("%s (and %d more)", errs[0], len(errs)-1)

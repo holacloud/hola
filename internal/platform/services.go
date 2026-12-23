@@ -268,6 +268,14 @@ type Project struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
 	Routers []json.RawMessage `json:"routers"`
+	// App is the `project:` of the last deploy ("" when none was recorded).
+	App string `json:"app,omitempty"`
+}
+
+// SetProjectApp records the app deployed in the project.
+func (c *Client) SetProjectApp(ctx context.Context, id, app string) error {
+	_, err := c.Do(ctx, Request{Service: ServiceProjects, Method: http.MethodPut, Path: "/v0/projects/" + url.PathEscape(id) + "/app", Body: map[string]string{"name": app}}, nil)
+	return err
 }
 
 func (c *Client) GetProject(ctx context.Context, id string) (*Project, error) {

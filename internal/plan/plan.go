@@ -67,6 +67,7 @@ type Plan struct {
 	Summary   map[string]int    `json:"summary"`
 	Hosts     []string          `json:"hosts,omitempty"`
 	Warnings  []string          `json:"warnings"`
+	App       *App              `json:"app,omitempty"`
 
 	ids *IDs
 	// blocked lists the secrets declared without a value in Glue: Apply
@@ -134,6 +135,7 @@ func (p *Plan) summarize() {
 // Build computes the plan. The manifest must be valid.
 func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Plan, error) {
 	p := &Plan{Env: o.Env, ProjectID: o.ProjectID, Endpoint: c.Endpoint, Prune: o.Prune, ids: st.KnownIDs(m), opts: o, config: m.Config}
+	p.planApp(c, m, st)
 	p.planDatabases(c, m, st)
 	if err := p.planStatic(c, m, st); err != nil {
 		return nil, err
@@ -180,6 +182,11 @@ func (p *Plan) Blocked() error {
 func (p *Plan) Apply(ctx context.Context, done func(*Change, error)) error {
 	if err := p.Blocked(); err != nil {
 		return err
+	}
+	// before the first change: a deploy that fails halfway has already
+	// replaced part of the previous app
+	if err := p.RecordApp(ctx); err != nil {
+		p.warn("could not record the app in the project: %v", err)
 	}
 	for _, c := range p.Changes {
 		if c.apply == nil || (c.Action != Create && c.Action != Update && c.Action != Delete) {

@@ -72,7 +72,7 @@ const (
 	logsMax         = 1000
 	logMessageMax   = 2000
 	logsMaxBytes    = 256 << 10
-	findDefault     = 20
+	findDefault     = 1
 	findMax         = 200
 	findMaxBytes    = 512 << 10
 	manifestMaxSize = 1 << 20

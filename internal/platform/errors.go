@@ -144,12 +144,16 @@ func ParseError(status int, body []byte) *Error {
 				Message     string `json:"message"`
 				Description string `json:"description"`
 				Hint        string `json:"hint"`
+				DocsURL     string `json:"docs_url"`
 			}
 			if json.Unmarshal(flat.Error, &s) == nil {
 				e.Message = s
 			} else if json.Unmarshal(flat.Error, &obj) == nil {
 				e.Message = obj.Message
 				e.Hint = obj.Hint
+				if e.Hint == "" && obj.DocsURL != "" {
+					e.Hint = "see " + obj.DocsURL
+				}
 				switch {
 				case obj.Code != "":
 					e.Code = obj.Code

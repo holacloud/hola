@@ -92,6 +92,8 @@ type Fake struct {
 	Databases []*Database
 	Buckets   []*Bucket
 	Routers   []json.RawMessage
+	App       string // app recorded in the project
+	NoAppAPI  bool   // Glue before PUT /v0/projects/{id}/app
 	// Project config and secrets (Glue). Secret values are kept so tests
 	// can check what was stored; the fake never returns them.
 	Config        map[string]string
@@ -636,7 +638,15 @@ func (f *Fake) serveProjects(w http.ResponseWriter, r *http.Request, body []byte
 	base := "/v0/projects/" + f.ProjectID
 	switch {
 	case r.URL.Path == base && r.Method == "GET":
-		writeJSON(w, 200, map[string]any{"id": f.ProjectID, "name": "fake", "routers": f.Routers})
+		writeJSON(w, 200, map[string]any{"id": f.ProjectID, "name": "fake", "routers": f.Routers, "app": f.App})
+	case r.URL.Path == base+"/app" && r.Method == "PUT" && !f.NoAppAPI:
+		var in struct{ Name string }
+		if json.Unmarshal(body, &in) != nil || in.Name == "" {
+			glueError(w, 400, "invalid_app_name", "bad name", "")
+			return
+		}
+		f.App = in.Name
+		writeJSON(w, 200, map[string]any{"id": f.ProjectID, "app": f.App})
 	case r.URL.Path == base+"/routers" && r.Method == "PATCH":
 		var in struct {
 			Routers []json.RawMessage `json:"routers"`

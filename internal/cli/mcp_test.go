@@ -190,11 +190,16 @@ func TestMCPDBFind(t *testing.T) {
 	}
 	m.fake.ResetCalls()
 
-	all := m.mustCall("hola_db_find", map[string]any{"database": "main", "collection": "patterns"})
+	// one document by default, as in the HTTP API; more tells there are others
+	one := m.mustCall("hola_db_find", map[string]any{"database": "main", "collection": "patterns"})
+	if one["count"] != 1.0 || one["more"] != true {
+		t.Fatalf("find default: %v", one)
+	}
+	all := m.mustCall("hola_db_find", map[string]any{"database": "main", "collection": "patterns", "limit": 20})
 	if all["count"] != 4.0 || all["more"] != false {
 		t.Fatalf("find all: %v", all)
 	}
-	f := m.mustCall("hola_db_find", map[string]any{"database": "main", "collection": "patterns", "filter": map[string]any{"name": "b"}})
+	f := m.mustCall("hola_db_find", map[string]any{"database": "main", "collection": "patterns", "limit": 20, "filter": map[string]any{"name": "b"}})
 	if f["count"] != 2.0 {
 		t.Fatalf("find filter: %v", f)
 	}

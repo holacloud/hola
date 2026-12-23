@@ -17,7 +17,9 @@ Use it through the MCP server (`hola mcp`, tools `hola_*`) or the CLI with
    (`create`, `update`, `delete`, `noop`, `orphan`, `missing`, `skip`),
    `summary` and `warnings`. Tell the user what will change. `missing` is a
    secret without value: ask the user to run `hola secrets set NAME` in their
-   terminal (deploy refuses until then).
+   terminal (deploy refuses until then). `app.mismatch: true` means that the
+   project has another app (`app.deployed`): stop and ask the user, it is
+   probably the wrong project or key.
 4. `hola_deploy` with `confirm: true` (`hola deploy --json`).
 5. `hola_plan` again: it must show no changes.
 6. `hola_logs` (`hola logs --json --tail 50`) to check the lambdas, and
@@ -146,25 +148,34 @@ schedules:                             # validated only: NOT deployed (no cron y
 ## Lambdas (JavaScript)
 
 ```js
-var DB = "${db.main}";
-var input = JSON.parse(body() || "{}");          // request body
+var items = hola.db("main").collection("items");  // databases.main of hola.yaml
+var input = JSON.parse(body() || "{}");           // request body
 var token = hola.secret("API_TOKEN");             // project secret (never log it)
 var id = param("id");                             // path parameter {id}
-var r = hola.fetch("inceptiondb", "/v1/databases/" + DB + "/collections/items:insert", {
-  method: "POST", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ id: uuid(), name: input.name }),
-});
-if (r.error || r.statusCode >= 300) console.error("insert failed: " + (r.error || r.body));
-setHeader("Content-Type", "application/json");
-writeStatus(201);
-write(JSON.stringify({ ok: true }));
+
+var item = items.insert({ id: uuid(), name: input.name });
+json(201, item);                                  // status, headers and body
 ```
 
-`hola.fetch` calls the project's own services with a workload credential: no
-API keys in the code. Queries: `POST .../collections/<c>:find` with
-`{"filter": {...}, "limit": n}` or `{"index": "by-id", "value": "x"}`; the
-response has one JSON document per line. `console.log`/`console.error` go to
-the project logs (`hola_logs` with `source: lambda`).
+`hola.db(name).collection(name)` has `insert(doc | [docs])`,
+`find({index, filter, reverse, skip, limit})` (an array, `[]` when nothing
+matches; **1** document unless `limit` is given, `-1` = all), `findOne(query)` (or `null`),
+`patch({filter, patch, limit})` and `remove({filter, limit})` (both change
+**1** document unless `limit` is given, `-1` = all). Failures throw an error
+with `code` and `status`.
+
+`hola.fetch(service, path, options)` calls any service of the project with a
+workload credential (no API keys in the code) and returns
+`{statusCode, body, error}`. The InceptionDB HTTP API returns **1** document
+when `:find` has no `limit`, one JSON document per line, and `204` for none.
+Filter operators: `$eq $ne $gt $gte $lt $lte $in $nin $contains $and $or`; any
+other is a `400 invalid_filter`.
+
+What a client gets when no lambda answers: `404 lambda_not_found` (unknown
+path), `405 method_not_allowed`, `500 lambda_error` (uncaught exception),
+`504 lambda_timeout`, with a `request_id` for `hola_logs`.
+`console.log`/`console.error` go to the project logs (`hola_logs` with
+`source: lambda`).
 
 ## Common errors and fixes
 
@@ -180,6 +191,7 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `unauthenticated`, `forbidden` | wrong or revoked key: new key in console > project > API keys |
 | `project_mismatch` | the key is of another project: fix `project_id` or the key (`hola_whoami`) |
 | `confirmation_required` | deploy needs `confirm: true` (CLI: `--yes` to delete without a terminal) |
+| `app_mismatch` | the project has another app: check `project_id` and the key. Only if the user wants to replace it (or renamed `project:`): `replace_app` (`--replace-app <name>`) |
 | `routers_unavailable` | old platform: retry with `skip_routers` (`--skip-routers`) |
 | `network_error`, `dns_error` | platform unreachable: check `HOLA_DOMAIN`, `HOLA_PLATFORM_SCHEME`, `HOLA_PLATFORM_PORT` |
 | `database_not_found`, `collection_not_found` | `hola_db_find`: check the names with `hola_resources`; `hola_deploy` creates the ones of `hola.yaml` |

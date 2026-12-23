@@ -303,7 +303,7 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola logout [--domain d] [--project-id id]` | Borra las keys guardadas. |
 | `hola whoami` | Proyecto y tipo de credencial que ve la plataforma; avisa (salida 3) si la key no es del proyecto del entorno. |
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
-| `hola deploy [--prune] [--yes] [--skip-routers]` | Aplica el plan. Idempotente. |
+| `hola deploy [--prune] [--yes] [--skip-routers] [--replace-app <app>]` | Aplica el plan. Idempotente. |
 | `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-<uuid>` para `project-<uuid>`; con un instantlogs anterior a los ids cortos reintenta con `logger-project-<project_id>`). `--json` da un evento JSON por línea. |
 | `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) `config` y nombres de secretos del proyecto a `hola.yaml`. |
 | `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos del proyecto en Glue. Nunca imprime valores. |
@@ -355,6 +355,11 @@ secretos antiguos de run (huérfanos) → contenedores → routers. Acciones del
   detienen). Sin terminal, borrar exige además `--yes`.
 - La API key **debe ser del proyecto del entorno** (`project_mismatch` si no):
   así una key equivocada nunca despliega en otro proyecto.
+- **El proyecto tiene otra app** (`app_mismatch`): cada deploy guarda en el
+  proyecto el `project:` del manifiesto. Si el último desplegado era otro, el
+  plan lo avisa al principio (`app.mismatch` en `--json`) y `deploy` exige
+  `--replace-app <app desplegada>`, también con `--yes`. Al renombrar
+  `project:` hay que pasarlo una vez.
 - En un terminal y sin `--yes`, `deploy` pide confirmación si hay cambios.
 
 Si Glue no acepta la API key en la API de proyectos (instalaciones anteriores a
@@ -547,7 +552,7 @@ hola open --env staging
   | 1 | error de la plataforma o inesperado (`routers_unavailable`, conflictos de `pull`...) |
   | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `unknown_secret`) |
   | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`) |
-  | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`) |
+  | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`; `app_mismatch`: `--replace-app <app>`) |
   | 5 | la plataforma no responde (`network_error`, `dns_error`) |
   | 10 | `plan --exit-code` con cambios pendientes |
 
@@ -596,7 +601,7 @@ Herramientas (el resultado es el mismo JSON que `--json`; los errores llevan
 | `hola_whoami {env?}` | Proyecto de la API key y si coincide con el entorno (sin la key). |
 | `hola_open {env?}` | URL del proyecto (no abre el navegador). |
 | `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, claves de config y nombres de secretos del proyecto (`config_keys`, `secrets`), contenedores (estado, tag, claves de `env` y nombres de secretos antiguos de run, nunca valores), routers y hosts. |
-| `hola_db_find {env?, database, collection, filter?, limit?}` | Consulta de solo lectura de una colección (20 documentos por defecto, 200 como mucho). `filter` es un filtro (`{"name": "Ana"}`) o un cuerpo de `find` de inceptiondb (`{"index": "by-id", "value": "x"}`). |
+| `hola_db_find {env?, database, collection, filter?, limit?}` | Consulta de solo lectura de una colección (1 documento por defecto, 200 como mucho). `filter` es un filtro (`{"name": "Ana"}`) o un cuerpo de `find` de inceptiondb (`{"index": "by-id", "value": "x"}`). |
 | `hola_pull {dir, env?, force?, skip_routers?}` | `hola pull --dir`. |
 
 Todas aceptan `dir` (directorio de `hola.yaml`; por defecto, el de trabajo);

@@ -37,6 +37,7 @@ type deployIn struct {
 	Env         string `json:"env,omitempty" jsonschema:"environment of hola.yaml (default: HOLA_ENV or the only one)"`
 	Prune       bool   `json:"prune,omitempty" jsonschema:"also delete the orphans (resources not in hola.yaml); only when the user asked for it"`
 	SkipRouters bool   `json:"skip_routers,omitempty" jsonschema:"do not read or change the routers of the project"`
+	ReplaceApp  string `json:"replace_app,omitempty" jsonschema:"only when the plan has app.mismatch and the user explicitly wants to replace that app: its name (app.deployed)"`
 	Confirm     bool   `json:"confirm" jsonschema:"must be true: the plan was reviewed and the user wants it applied"`
 }
 
@@ -61,7 +62,7 @@ type findIn struct {
 	Database   string         `json:"database" jsonschema:"database name (as in hola.yaml) or id"`
 	Collection string         `json:"collection" jsonschema:"collection name"`
 	Filter     map[string]any `json:"filter,omitempty" jsonschema:"document filter such as {\"status\":\"done\"} or {\"n\":{\"$gt\":3}}, or an inceptiondb find body with filter/index/value/skip such as {\"index\":\"by-id\",\"value\":\"x\"}"`
-	Limit      int            `json:"limit,omitempty" jsonschema:"maximum documents (default 20, max 200)"`
+	Limit      int            `json:"limit,omitempty" jsonschema:"maximum documents (default 1, max 200)"`
 }
 
 type pullIn struct {
@@ -88,9 +89,10 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 		Name:        "hola_plan",
 		Annotations: readOnly("Plan a deploy"),
 		Description: "Show what hola_deploy would change in an environment, changing nothing. Returns changes[] " +
-			"(action create/update/delete/noop/orphan/missing/skip), summary and warnings, like `hola plan --json`. " +
+			"(action create/update/delete/noop/orphan/missing/skip), summary and warnings. " +
 			"Run it before every hola_deploy and tell the user the changes. orphan = not in hola.yaml (deleted only with prune). " +
-			"missing = a secret without value: the user runs `hola secrets set NAME` in a terminal (never handle secret values).",
+			"app.mismatch: the project has ANOTHER app (app.deployed): stop and ask the user. " +
+			"missing = a secret without value: the user runs `hola secrets set NAME` (never handle secret values).",
 	}, h.plan)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_deploy",
@@ -127,7 +129,7 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 		Name:        "hola_db_find",
 		Annotations: readOnly("Query a collection"),
 		Description: "Read-only query of an inceptiondb collection of the project: returns {documents, count, more}. " +
-			"database is the name in hola.yaml (or the id); filter is a document filter ({\"status\":\"done\"}) or a find body with filter/index/value/skip. limit default 20, max 200.",
+			"database is the name in hola.yaml (or the id); filter is a document filter ({\"status\":\"done\"}) or a find body with filter/index/value/skip. limit default 1, as in the HTTP API, max 200; when more is true there are more documents: ask again with a limit.",
 	}, h.dbFind)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_pull",
@@ -169,6 +171,7 @@ func (h *mcpServer) deploy(ctx context.Context, _ *mcp.CallToolRequest, in deplo
 	args := opt([]string{"deploy", "-m", path, "--yes"}, "--env", in.Env)
 	args = opt(args, "--prune", in.Prune)
 	args = opt(args, "--skip-routers", in.SkipRouters)
+	args = opt(args, "--replace-app", in.ReplaceApp)
 	return cliResult(ctx, args...), nil, nil
 }
 

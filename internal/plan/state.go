@@ -32,6 +32,9 @@ type State struct {
 	ProjectConfig *platform.ProjectConfig
 	ConfigRead    bool
 	ConfigErr     error // with Everything: Glue config could not be read
+	// App is the app recorded in the project ("" when none, or when the
+	// project could not be read).
+	App string
 }
 
 // needsProjectConfig reports whether the plan needs the project config
@@ -174,6 +177,13 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 		st.Project, st.ProjectErr = c.GetProject(ctx, o.ProjectID)
 		if st.ProjectErr != nil {
 			st.Project = nil
+		} else {
+			st.App = st.Project.App
+		}
+	} else if o.ProjectID != "" {
+		// only to know which app the project has (best effort)
+		if pr, err := c.GetProject(ctx, o.ProjectID); err == nil {
+			st.App = pr.App
 		}
 	}
 	return st, nil
