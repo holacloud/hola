@@ -169,6 +169,9 @@ func (f *File) Remove(domain, projectID string) bool {
 		}
 		removed = true
 	}
+	if d.Default == nil && len(d.Projects) == 0 {
+		delete(f.Domains, strings.ToLower(domain))
+	}
 	return removed
 }
 

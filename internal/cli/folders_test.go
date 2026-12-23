@@ -362,11 +362,55 @@ func TestLogoutRevokes(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 	// The typed one is only forgotten here, and it says so
-	if code := e.exec(context.Background(), "logout", "--domain", "hola.test"); code != 0 || len(sent) != 1 || !strings.Contains(e.out.String(), "may be in use elsewhere (CI) and is still active") {
+	if code := e.exec(context.Background(), "logout", "--all", "--domain", "hola.test"); code != 0 || len(sent) != 1 || !strings.Contains(e.out.String(), "may be in use elsewhere (CI) and is still active") {
 		t.Fatal(e.out.String(), sent)
 	}
 	if f := load(t); f.Domains["hola.test"] != nil || len(f.Directories) != 1 {
 		t.Fatalf("%+v", f)
+	}
+}
+
+// Without flags it closes the project of the folder, and only that one.
+func TestLogoutOfTheFolder(t *testing.T) {
+	e, home := setupFolders(t)
+	if e.login("--domain", "hola.test") != 0 {
+		t.Fatal(e.out.String())
+	}
+	edit(t, func(f *credentials.File) {
+		f.Set("hola.test", credentials.Key{APIKey: "typed", APISecret: "typed-secret", ProjectID: "project-ci"})
+		f.Associate(filepath.Join(home, "ci"), "hola.test", "project-ci")
+	})
+	revoked := 0
+	e.dev.onRevoke(func(w http.ResponseWriter, r *http.Request) {
+		revoked++
+		reply(w, 200, map[string]any{"status": "revoked"})
+	})
+	untouched := func() {
+		t.Helper()
+		if f := load(t); revoked != 0 || len(f.Directories) != 2 || f.Key("hola.test", projectID) == nil || f.Key("hola.test", "project-ci") == nil {
+			t.Fatalf("%d %+v", revoked, f)
+		}
+	}
+	if code := e.exec(context.Background(), "logout", "--all", "--project-id", projectID); code == 0 {
+		t.Fatal("--all with --project-id")
+	}
+	untouched()
+	// A folder without project: the last login is not a guess to make
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(mkdir(t, home, "elsewhere"))
+	if code := e.exec(context.Background(), "logout", "--domain", "hola.test"); code == 0 || !strings.Contains(e.err.String(), "--all") {
+		t.Fatal(code, e.err.String())
+	}
+	untouched()
+	t.Chdir(mkdir(t, here, "sub"))
+	if code := e.exec(context.Background(), "logout"); code != 0 || !strings.Contains(e.out.String(), "Other projects still open on hola.test: 1") {
+		t.Fatal(code, e.out.String(), e.err.String())
+	}
+	if f := load(t); revoked != 1 || len(f.Directories) != 1 || f.Key("hola.test", projectID) != nil || f.Key("hola.test", "project-ci") == nil {
+		t.Fatalf("%d %+v", revoked, f)
 	}
 }
 
@@ -395,7 +439,7 @@ func TestLogoutOffline(t *testing.T) {
 			f.Set("hola.test", credentials.Key{APIKey: "k", APISecret: "k-secret", ProjectID: projectID, Source: credentials.SourceBrowser})
 		})
 		e.dev.onRevoke(func(w http.ResponseWriter, r *http.Request) { reply(w, c.status, c.body) })
-		e.exec(context.Background(), "logout", "--json", "--domain", "hola.test")
+		e.exec(context.Background(), "logout", "--all", "--json", "--domain", "hola.test")
 		if k := decode(t, e.out.String())["keys"].([]any)[0].(map[string]any); k["status"] != c.want {
 			t.Fatal(k)
 		}
