@@ -301,24 +301,42 @@ func (a *App) cmdLogin(ctx context.Context, args []string) error {
 	return nil
 }
 
-const logoutUsage = `Usage: hola logout [--domain d] [--project-id id]
+const logoutUsage = `Usage: hola logout [--domain d] [--project-id id | --all]
 
-Deletes the keys stored here for a platform domain (or only the one of a
-project) and forgets the folders associated with their projects. Keys created
-by hola login in the browser are also revoked on the platform. A key you typed
-is only deleted here, because it may be in use somewhere else (CI).
+Closes the project of this folder (hola.yaml, or the folder of hola login):
+deletes its key from this machine and forgets the folders associated with it.
+  --project-id id   another project
+  --all             every project of the platform domain
+Keys created by hola login in the browser are also revoked on the platform. A
+key you typed is only deleted here, because it may be in use somewhere else
+(CI).
 `
 
 func (a *App) cmdLogout(ctx context.Context, args []string) error {
 	var c common
 	fs := a.flags("logout", &c)
 	domain := fs.String("domain", "", "platform domain")
-	project := fs.String("project-id", "", "only the key of this project")
+	project := fs.String("project-id", "", "close this project instead of the one of the folder")
+	all := fs.Bool("all", false, "close every project of the domain")
 	fs.Usage = func() { fmt.Fprint(a.Stderr, logoutUsage); fs.PrintDefaults() }
 	if err := a.parse(fs, &c, args); err != nil {
 		return err
 	}
-	ep := a.locate(&c, *domain).Endpoint
+	if *all && *project != "" {
+		return platform.Errorf("usage", "run `hola logout -h`", "--all and --project-id do not go together")
+	}
+	at := a.locate(&c, *domain)
+	ep := at.Endpoint
+	if !*all && *project == "" {
+		// never guess: the last login of the domain may be of any folder
+		if at.ProjectID == "" {
+			return platform.Errorf("project_required", "choose one with --project-id, or close every project of "+ep.Domain+" with --all", "this folder has no project: nothing was closed")
+		}
+		if at.Warning != "" {
+			a.warnf("%s", at.Warning)
+		}
+		*project = at.ProjectID
+	}
 	f, err := credentials.Load()
 	if err != nil {
 		return err
@@ -351,11 +369,19 @@ func (a *App) cmdLogout(ctx context.Context, args []string) error {
 		}
 	}
 	if a.json {
-		a.emitJSON(map[string]any{"domain": ep.Domain, "removed": removed, "keys": keys, "folders": folders})
+		out := map[string]any{"domain": ep.Domain, "removed": removed, "keys": keys, "folders": folders}
+		if *project != "" {
+			out["project_id"] = *project
+		}
+		a.emitJSON(out)
 		return nil
 	}
 	if !removed && folders == 0 {
-		a.printf("No keys stored for %s\n", ep.Domain)
+		if *project != "" {
+			a.printf("No keys stored for %s on %s\n", *project, ep.Domain)
+		} else {
+			a.printf("No keys stored for %s\n", ep.Domain)
+		}
 		return nil
 	}
 	for _, r := range keys {
@@ -377,6 +403,9 @@ func (a *App) cmdLogout(ctx context.Context, args []string) error {
 	}
 	if folders > 0 {
 		a.printf("Folders forgotten: %d\n", folders)
+	}
+	if left := len(f.Keys(ep.Domain, "")); left > 0 {
+		a.printf("Other projects still open on %s: %d (hola logout --all closes them)\n", ep.Domain, left)
 	}
 	return nil
 }

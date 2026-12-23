@@ -309,7 +309,7 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola login [--domain d] [--browser] [--new-key] [--no-browser]` | Autoriza este terminal en el navegador y guarda una API key del proyecto elegido en `~/.config/hola/credentials.json` (permisos 0600), por dominio y proyecto (ver [Login en el navegador](#login-en-el-navegador)). |
 | `hola login --api-key k --api-secret-stdin`, `--with-key` | Sin navegador, para CI y scripts: comprueba una key de la consola (`GET lambda.<dominio>/me`) y la guarda. Con `HOLA_API_KEY` y `HOLA_API_SECRET` definidas, `hola login` guarda esas. `--with-key` la pide en el terminal. |
 | `hola projects create <nombre> [--domain d] [--no-browser]` | Crea un proyecto, que apruebas en el navegador, y guarda una API key suya. |
-| `hola logout [--domain d] [--project-id id]` | Borra las keys guardadas y olvida las carpetas de sus proyectos. Revoca las que creó `hola login` en el navegador. |
+| `hola logout [--domain d] [--project-id id \| --all]` | Cierra el proyecto de la carpeta (o el indicado, o todos los del dominio): borra su key y olvida sus carpetas. Revoca las que creó `hola login` en el navegador. |
 | `hola whoami` | Proyecto, de dónde sale (`project_source`) y tipo de credencial que ve la plataforma; avisa (salida 3) si la key no es del proyecto del entorno. |
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
 | `hola deploy [--prune] [--yes] [--skip-routers] [--replace-app <app>]` | Aplica el plan. Idempotente. |
@@ -358,12 +358,15 @@ It must show this code:
 
 ### `hola logout`
 
+Cierra solo el proyecto de la carpeta (el de `hola.yaml` o el de `hola login`).
+Si la carpeta no tiene proyecto no cierra nada y lo dice. `--project-id` cierra
+otro y `--all`, todos los del dominio.
+
 Revoca en la plataforma las keys que creó `hola login` en el navegador y las
 borra del equipo. Sin conexión solo las borra y avisa de que siguen activas y
 de dónde revocarlas (`still_active` con `--json`). Una key que escribiste tú solo
 se borra del equipo (`kept`): puede estar en uso en otro sitio. Una key solo
-puede revocarse a sí misma. Sin `--project-id` cierra todos los proyectos del
-dominio.
+puede revocarse a sí misma.
 
 ### Carpetas y proyectos
 
