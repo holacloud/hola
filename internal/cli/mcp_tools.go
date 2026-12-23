@@ -62,7 +62,7 @@ type findIn struct {
 	Database   string         `json:"database" jsonschema:"database name (as in hola.yaml) or id"`
 	Collection string         `json:"collection" jsonschema:"collection name"`
 	Filter     map[string]any `json:"filter,omitempty" jsonschema:"document filter such as {\"status\":\"done\"} or {\"n\":{\"$gt\":3}}, or an inceptiondb find body with filter/index/value/skip such as {\"index\":\"by-id\",\"value\":\"x\"}"`
-	Limit      int            `json:"limit,omitempty" jsonschema:"maximum documents (default 20, max 200)"`
+	Limit      int            `json:"limit,omitempty" jsonschema:"maximum documents (default 1, max 200)"`
 }
 
 type pullIn struct {
@@ -129,7 +129,7 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 		Name:        "hola_db_find",
 		Annotations: readOnly("Query a collection"),
 		Description: "Read-only query of an inceptiondb collection of the project: returns {documents, count, more}. " +
-			"database is the name in hola.yaml (or the id); filter is a document filter ({\"status\":\"done\"}) or a find body with filter/index/value/skip. limit default 20, max 200 (the HTTP API returns 1 document unless the body has a limit).",
+			"database is the name in hola.yaml (or the id); filter is a document filter ({\"status\":\"done\"}) or a find body with filter/index/value/skip. limit default 1, as in the HTTP API, max 200; when more is true there are more documents: ask again with a limit.",
 	}, h.dbFind)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_pull",

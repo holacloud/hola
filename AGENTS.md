@@ -159,7 +159,7 @@ json(201, item);                                  // status, headers and body
 
 `hola.db(name).collection(name)` has `insert(doc | [docs])`,
 `find({index, filter, reverse, skip, limit})` (an array, `[]` when nothing
-matches; limit 20 unless given), `findOne(query)` (or `null`),
+matches; **1** document unless `limit` is given, `-1` = all), `findOne(query)` (or `null`),
 `patch({filter, patch, limit})` and `remove({filter, limit})` (both change
 **1** document unless `limit` is given, `-1` = all). Failures throw an error
 with `code` and `status`.
