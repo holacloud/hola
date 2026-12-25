@@ -134,6 +134,17 @@ func (f *Fake) serveRun(w http.ResponseWriter, r *http.Request, body []byte) {
 		writeJSON(w, 200, map[string]any{"services": out})
 		return
 	}
+	if p == "/api/plan" && r.Method == "GET" {
+		switch {
+		case f.RunPlanStatus != 0:
+			writeJSON(w, f.RunPlanStatus, map[string]any{"code": "plan_unavailable", "message": "plan unavailable"})
+		case f.RunPlan == nil:
+			writeJSON(w, 403, map[string]any{"error": map[string]string{"code": "forbidden", "message": "repository is required"}})
+		default:
+			writeJSON(w, 200, f.RunPlan)
+		}
+		return
+	}
 	repo := r.URL.Query().Get("repository")
 	var req struct {
 		Repository string          `json:"repository"`

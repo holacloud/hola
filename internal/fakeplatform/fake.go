@@ -107,6 +107,15 @@ type Fake struct {
 	Blobs       map[string][]byte
 	Manifests   map[string]storedManifest
 	Logs        []string // frames
+	// Queues (name -> messages) and KV (collection -> keys); with
+	// NoQueueLen the queues do not say how many messages they have.
+	Queues     map[string]int
+	KV         map[string][]string
+	NoQueueLen bool
+	// RunPlan is the answer of GET /api/plan of run (nil: an older run
+	// without it); RunPlanStatus, when set, makes it fail.
+	RunPlan       map[string]any
+	RunPlanStatus int
 	// LoggerRequests records the logger ids requested from instantlogs.
 	LoggerRequests []string
 	logCh          chan struct{}
@@ -125,6 +134,8 @@ func New(projectID string) *Fake {
 		Config:        map[string]string{},
 		Secrets:       map[string]string{},
 		ConfigUpdated: map[string]time.Time{},
+		Queues:        map[string]int{},
+		KV:            map[string][]string{},
 		Blobs:         map[string][]byte{},
 		Manifests:     map[string]storedManifest{},
 		logCh:         make(chan struct{}, 1),
@@ -268,6 +279,10 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveLogs(w, r)
 	case "run":
 		f.serveRun(w, r, body)
+	case "queues":
+		f.serveQueues(w, r, body)
+	case "kvnode":
+		f.serveKV(w, r)
 	default:
 		http.NotFound(w, r)
 	}
