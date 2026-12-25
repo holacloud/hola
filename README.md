@@ -2,7 +2,7 @@
 
 `hola` es la CLI de [hola.cloud](https://hola.cloud). Describe un proyecto en
 un fichero `hola.yaml` (bases de datos, web estática, lambdas, buckets,
-configuración, secretos y contenedores) y lo despliega
+colas, clave-valor, configuración, secretos y contenedores) y lo despliega
 en un entorno de forma **determinista e idempotente**: el segundo `hola deploy`
 no cambia nada.
 
@@ -79,10 +79,12 @@ static:                               # web estática servida desde un bucket
   spa: false                          # true: rutas desconocidas -> index
   bucket: site                        # nombre del bucket (se crea si falta; por defecto site)
   index: index.html                   # documento índice (por defecto index.html)
+  headers: { X-Frame-Options: DENY }  # cabeceras de respuesta (ver "Cabeceras de la web estática")
 
 lambdas:
   - { name: save, method: POST, path: /api/patterns, file: api/save.js }
   - { name: load, method: GET, path: "/api/patterns/{id}", file: api/load.js }
+  # include: [lib/util.js]            # ficheros JavaScript que van antes del código (ver "Código compartido")
   # language: javascript (por defecto) | static-html | static-css | static-js
 
 databases:
@@ -94,6 +96,8 @@ databases:
           - { name: by-date, type: btree, fields: [created_at], unique: false, sparse: false }
 
 buckets: [uploads]                    # buckets además del de static (ver abajo)
+queues: [jobs]                        # colas de Queues (ver "Colas y clave-valor")
+kv: [sessions]                        # colecciones de KVNode
 
 config:                               # configuración NO secreta del proyecto (Glue), versionada en git
   GREETING: hola
@@ -108,7 +112,7 @@ containers:                           # servicios de run (Docker)
     # tag: v3                         # ...o un tag ya subido al registry del proyecto
     port: 8080                        # puerto interno (por defecto 8080)
     path: /svc                        # router container de Glue (opcional)
-    env: { MODE: dev }                # se suma a config (y lo sustituye)
+    env: { MODE: dev, DB: "${db.main}" }  # se suma a config (y lo sustituye); admite marcadores
     cpu: 0.5                          # por defecto 0.5
     memory: 512Mi                     # por defecto 512Mi (Ki/Mi/Gi, K/M/G o bytes)
 
@@ -124,7 +128,7 @@ Notas:
 - **Claves desconocidas**: en el primer nivel son un *aviso* (para que los
   manifiestos con secciones futuras sigan funcionando con una CLI anterior);
   dentro de una sección conocida son un *error* con el número de línea
-  (erratas como `methd`). Los errores de validación de `buckets`, `config`,
+  (erratas como `methd`). Los errores de validación de `buckets`, `queues`, `kv`, `config`,
   `secrets`, `containers` y `schedules` también llevan el número de línea.
 - Los recursos se identifican por nombre: base de datos por su clave, colección,
   índice, bucket por `static.bucket` o `buckets`, lambda por `name` y
@@ -140,6 +144,48 @@ sigue como huérfano (`no_prune: true` en el plan) y hay que vaciarlo en la
 consola (files no borra los ficheros de un bucket borrado y un bucket con
 ficheros son datos). Sin la clave `buckets`, los buckets que no son de
 `static` no se tocan, como antes.
+
+### Colas y clave-valor
+
+`queues: [jobs, ...]` crea colas de Queues (`queues.<dominio>`) y `kv:
+[sessions, ...]` colecciones de KVNode (`kvnode.<dominio>`) si faltan. Son solo
+nombres: letras, dígitos, `-`, `_` y `.`, empezando por letra o dígito; hasta
+128 caracteres las colas y 83 las colecciones.
+
+- Con la clave presente (aunque sea `[]`), las demás colas o colecciones del
+  proyecto son huérfanas. Sin la clave, ni se leen.
+- **`--prune` solo borra las que están vacías**, y lo comprueba otra vez justo
+  antes de borrar. Si tienen mensajes o claves, o si no se puede saber, siguen
+  como huérfanas (`no_prune: true`) y el plan dice por qué.
+- Las colas viven **en memoria** en el servicio: tras un reinicio pueden faltar
+  (con sus mensajes) y el siguiente `hola deploy` las crea otra vez.
+- `hola dev` no tiene estos servicios: el plan los lista como `skip`, con un
+  aviso.
+
+### Cabeceras de la web estática
+
+`static.headers: {Nombre: valor}` añade cabeceras a las respuestas de la web
+estática (se guardan como `HeadersOut` de su router):
+
+```yaml
+static:
+  dir: public/
+  headers:
+    X-Frame-Options: DENY
+    Content-Security-Policy: "default-src 'self'"
+```
+
+- Declarada, es **toda** la verdad: las cabeceras del router que no estén se
+  quitan (`headers: {}` las quita todas). Sin `headers`, el router conserva las
+  que tenga.
+- El plan nombra las que cambian: `static headers +Nueva ~Cambiada -Quitada`.
+- Límites: 32 cabeceras y 8 KiB en total (nombres y valores). No se admiten
+  valores vacíos ni con saltos de línea, ni las cabeceras que describen un
+  fichero o la conexión, ponen cookies o son de la plataforma: `Content-Length`,
+  `Content-Encoding`, `Content-Range`, `Transfer-Encoding`, `Trailer`, `ETag`,
+  `Last-Modified`, `Connection`, `Keep-Alive`, `Proxy-*` de conexión, `TE`,
+  `Upgrade`, `Set-Cookie`, `Set-Cookie2`, `Clear-Site-Data`, `X-Hola-*`,
+  `X-Glue-*` y `X-Holacloud-*`.
 
 ### Configuración y secretos
 
@@ -230,6 +276,25 @@ elige el servicio por `X-Holacloud-Service`). Sin `path` no se enruta (p. ej.
 un *worker*). Las rutas no pueden coincidir con la de `static` ni con las de
 las lambdas.
 
+El `env` de un contenedor admite los mismos marcadores que el código de las
+lambdas (`${db.x}`, `${bucket.x}`, `${env}`, `${config.X}`; ver
+[Plantillas](#plantillas-en-el-código-de-las-lambdas)): los ids de lo que crea
+el propio deploy se resuelven al aplicarlo. Cualquier otro `${...}` se deja
+como está; para el texto literal `${db.main}` escribe `$${db.main}`. Los
+valores de `config` no se rellenan.
+
+**Límites del plan.** Si el deploy arranca, reanuda o amplía contenedores, el
+plan consulta los límites de la cuenta en run (`GET /api/plan`): contenedores
+activos en todos sus proyectos, CPU y memoria (por contenedor y en total) y
+variables de entorno. Solo cuenta lo que el deploy añade: lo que ya está activo
+se puede volver a desplegar siempre. `--json` lo da en `limits`
+(`plan`, `containers`, `adds`, `max_containers`, `exceeded[]`). Si no cabe,
+`hola deploy` **se niega** sin cambiar nada (`plan_limit`, sale con 2). Si no se
+pueden leer los límites, es solo un aviso. Con `--prune`, los contenedores
+huérfanos se detienen después de arrancar los nuevos, salvo que solo quepan
+deteniéndolos antes: entonces lo hace así y lo avisa (sus rutas fallan hasta que
+termina el deploy).
+
 Huérfanos: con la clave `containers` presente (aunque sea `[]`), los demás
 servicios de run del proyecto son huérfanos. **run no tiene API para borrar
 servicios**: `--prune` los **detiene** (`stop`: sin contenedores, con sus
@@ -269,6 +334,28 @@ JavaScript (`` `${nombre}` ``) no se tocan (pero `` `${config.x}` `` sí es un
 marcador: escríbelo `$${config.x}` si es JavaScript). Un nombre desconocido
 (`${db.otra}`) es un error de `hola validate`. Para escribir el texto literal
 `${db.main}` usa `$${db.main}`.
+
+### Código compartido entre lambdas (`include`)
+
+```yaml
+lambdas:
+  - { name: save, method: POST, path: /api/items, file: api/save.js, include: [lib/util.js] }
+```
+
+`include` es una lista de ficheros JavaScript (rutas relativas a `hola.yaml`)
+que se ponen, en ese orden, **antes** del código de la lambda. No son módulos:
+es un solo script, así que lo que declaran es global y un nombre repetido con
+`let`/`const` es un error. Los marcadores se rellenan en todos.
+
+- Cada parte va detrás de un comentario (`// hola:include lib/util.js` y
+  `// hola:lambda`). Los errores de sintaxis de `validate` y `deploy` dicen el
+  fichero y la línea; en los errores en ejecución la línea es la del código
+  unido.
+- Cambiar un fichero incluido actualiza todas las lambdas que lo usan; `hola
+  dev` también los vigila.
+- `hola pull` vuelve a separar los ficheros. Si no puede hacerlo con seguridad
+  (ruta fuera del directorio, oculta o que no es `.js`, o versiones distintas
+  del mismo fichero), deja todo el código en el fichero de la lambda y avisa.
 
 ### Entorno por defecto
 
@@ -314,7 +401,7 @@ Flags comunes: `--json`, `--env <nombre>`, `-m <fichero>` (por defecto
 | `hola plan [--prune] [--skip-routers] [--verbose] [--exit-code]` | Lee el estado actual y muestra el diff: `create`, `update`, `delete`, `noop`, `orphan`. Con `--exit-code` sale con 10 si hay cambios. |
 | `hola deploy [--prune] [--yes] [--skip-routers] [--replace-app <app>]` | Aplica el plan. Idempotente. |
 | `hola logs [-f] [--source lambda\|run\|glue] [--tail 100] [--since 10m] [--grep re] [--request-id id]` | Logs del logger del proyecto (`logger-<uuid>` para `project-<uuid>`; con un instantlogs anterior a los ids cortos reintenta con `logger-project-<project_id>`). `--json` da un evento JSON por línea. |
-| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración y ficheros), buckets, contenedores (`tag:`) `config` y nombres de secretos del proyecto a `hola.yaml`. |
+| `hola pull [--dir .] [--force] [--skip-routers]` | Exporta el proyecto: lambdas (código + entradas), bases de datos, colecciones e índices, la web estática (configuración, cabeceras y ficheros), buckets, colas, colecciones de KVNode, contenedores (`tag:`) `config` y nombres de secretos del proyecto a `hola.yaml`. |
 | `hola secrets set NOMBRE [--from-env VAR]`, `list`, `unset NOMBRE` | Guarda (por stdin o desde una variable), lista (presente/falta) o borra los secretos del proyecto en Glue. Nunca imprime valores. |
 | `hola open` | Imprime la URL del proyecto (primer host verificado). |
 | `hola dev [--port-base 18000] [--platform-bin dir] [--once] [--prune] [--no-watch]` | Nube local: arranca la plataforma, despliega `hola.yaml` en el entorno `dev` y redespliega al guardar (ver [Nube local](#nube-local-hola-dev)). |
@@ -398,10 +485,10 @@ revocará.
 ### `plan` y `deploy`
 
 Orden de aplicación: bases de datos → colecciones → índices → bucket →
-ficheros estáticos → buckets → config y secretos del proyecto → lambdas →
+ficheros estáticos → buckets → colas → colecciones de KVNode → config y secretos del proyecto → lambdas →
 secretos antiguos de run (huérfanos) → contenedores → routers. Acciones del plan: `create`, `update`, `delete`,
 `noop`, `orphan`, `missing` (secreto sin valor) y `skip` (schedules,
-`--skip-routers`).
+`--skip-routers`, y colas, KVNode y contenedores en `hola dev`).
 
 - **Bases de datos, colecciones, índices**: se crean si faltan. Un índice que
   cambia de definición se borra y se vuelve a crear.
@@ -421,7 +508,21 @@ secretos antiguos de run (huérfanos) → contenedores → routers. Acciones del
   - un router `container` por contenedor con `path` (`config.service` = su
     nombre). Los routers `container` de servicios que no están en el
     manifiesto no son de `hola` y se conservan. Si el manifiesto no tiene
-    `static` ni lambdas, los routers `lambda`/`static` tampoco son de `hola`.
+    `static` ni lambdas (y ningún contenedor suyo ocupa una de sus rutas), los
+    routers `lambda`/`static` tampoco son de `hola`, salvo con `--prune`.
+
+  **Las rutas de los huérfanos se conservan sin `--prune`**: el router `static`
+  si el manifiesto no tiene `static` (mientras exista su bucket) y las rutas de
+  las lambdas que no están en el manifiesto y que se sirven ahora. Una ruta
+  sigue porque un recurso que existe la necesita: la ruta antigua de una lambda
+  o de `static.path` que ha cambiado desaparece. Si el manifiesto usa la misma
+  ruta, gana el manifiesto. Con `--prune` se dejan de servir todas, también la
+  web cuyo bucket no se borra por tener ficheros: los ficheros siguen ahí y
+  vuelve al declarar `static`.
+
+  El plan lista las rutas que se conservan para huérfanos y las que dejan de
+  servirse (`routes.kept` y `routes.removed` en `--json`, cada una con `type`,
+  `path`, `hosts`, `for` y `reason`).
 
   Se usan **todos los hosts verificados** del proyecto, salvo donde un router
   que no es de `hola` (p. ej. `proxy`) ya sirve la misma ruta. Los routers que
@@ -429,11 +530,12 @@ secretos antiguos de run (huérfanos) → contenedores → routers. Acciones del
   verifican en la consola.
 - **Huérfanos** (`orphan`): recursos del proyecto que no están en el
   manifiesto (bases de datos, colecciones e índices de las bases gestionadas,
-  ficheros del bucket, lambdas; con las claves `buckets`/`containers`, también
-  buckets y servicios de run; con `config`/`secrets`, claves y secretos del
+  ficheros del bucket, lambdas; con las claves `buckets`/`queues`/`kv`/`containers`,
+  también buckets, colas, colecciones de KVNode y servicios de run; con `config`/`secrets`, claves y secretos del
   proyecto en Glue; secretos antiguos por contenedor de run). Solo se borran
-  con `--prune` (los buckets con ficheros nunca; los contenedores se
-  detienen). Sin terminal, borrar exige además `--yes`.
+  con `--prune` (los buckets, colas y colecciones de KVNode con datos nunca; los
+  contenedores se detienen). Sin terminal, borrar o dejar de servir rutas con
+  `--prune` exige además `--yes`.
 - La API key **debe ser del proyecto del entorno** (`project_mismatch` si no):
   así una key equivocada nunca despliega en otro proyecto.
 - **El proyecto tiene otra app** (`app_mismatch`): cada deploy guarda en el
@@ -456,7 +558,8 @@ las rutas F4), `plan`/`deploy` fallan con `routers_unavailable`; con
 - Contenedores: `tag:` con el tag desplegado, `port`, `cpu`, `memory`,
   `path` (de su router) y `env` (sin las claves que ya están en `config` con
   el mismo valor). Si el contenedor ya está en `hola.yaml` se conserva su
-  `build`/`image`. Los secretos se exportan solo por nombre.
+  `build`/`image`, y los marcadores de su `env` si dan el mismo valor. Los
+  secretos se exportan solo por nombre.
 - Si ya hay un `hola.yaml`, **añade** lo que falta (conservando comentarios y
   orden); lo que difiere se informa como conflicto y solo se sobrescribe con
   `--force`. Nunca sobrescribe ficheros locales sin `--force` (sale con 1 si hay
@@ -478,7 +581,8 @@ hola dev
 
 1. Arranca la plataforma en `127.0.0.1`: Glue, inceptiondb-saas,
    instantlogs-saas, lambdas y files (los contenedores de `run` todavía no:
-   el plan los lista como `skip` y despliega todo lo demás, sin su router).
+   el plan los lista como `skip` y despliega todo lo demás, sin su router;
+   tampoco Queues ni KVNode).
 2. La primera vez siembra un usuario de desarrollo (el login de desarrollo de
    Glue), el proyecto, una API key del proyecto y el host verificado
    `<proyecto>.localhost`.
@@ -486,7 +590,7 @@ hola dev
    `hola deploy`. No hace falta declarar `dev` en el manifiesto, ni un
    `project_id`: vale el `hola.yaml` recién salido de `hola init`.
 4. Vigila el manifiesto, el directorio estático y los ficheros de las
-   lambdas, y redespliega en cuanto dejan de cambiar (300 ms). Imprime qué
+   lambdas (también los de `include`), y redespliega en cuanto dejan de cambiar (300 ms). Imprime qué
    cambió y qué se aplicó. Un manifiesto roto es un error que se muestra,
    pero `hola dev` sigue en marcha: arréglalo y guarda.
 5. Ctrl+C para todos los servicios (cada uno en su grupo de procesos; en
@@ -586,7 +690,7 @@ Un agente puede lanzar `hola dev --json` en segundo plano, esperar al evento
 | `HOLA_SRC` | Copia de los repositorios de la plataforma para `hola dev install`. |
 
 Los servicios se llaman a través de Glue en `<servicio>.<dominio>`:
-`projects`, `lambda`, `inceptiondb`, `files`, `instantlogs` y `run`, con las
+`projects`, `lambda`, `inceptiondb`, `files`, `queues`, `kvnode`, `instantlogs` y `run`, con las
 cabeceras `Api-Key`/`Api-Secret` (el registry `run.<dominio>/v2`, con la
 misma key como HTTP Basic).
 
@@ -631,7 +735,7 @@ hola open --env staging
   |---|---|
   | 0 | bien |
   | 1 | error de la plataforma o inesperado (`routers_unavailable`, conflictos de `pull`...) |
-  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `unknown_secret`) |
+  | 2 | uso incorrecto o manifiesto no válido (`usage`, `invalid_manifest`, `invalid_template`, `unknown_env`, `missing_secrets`, `plan_limit`, `unknown_secret`) |
   | 3 | credenciales (`missing_credentials`, `unauthenticated`, `forbidden`, `project_mismatch`, `access_denied`, `expired_token`, `device_login_unavailable`, `person_required`) |
   | 4 | hace falta confirmación (`confirmation_required`: añade `--yes`; `app_mismatch`: `--replace-app <app>`) |
   | 5 | la plataforma no responde (`network_error`, `dns_error`) |
@@ -639,10 +743,10 @@ hola open --env staging
   | 130 | login interrumpido con Ctrl+C (`interrupted`) |
 
 - Flujo recomendado: `hola validate --json` → `hola plan --json` (revisa
-  `changes[].action`, `summary`, `warnings`) → `hola deploy --json` →
+  `changes[].action`, `summary`, `routes`, `limits`, `warnings`) → `hola deploy --json` →
   `hola plan --exit-code` debe salir con 0.
 - Sin terminal no hay preguntas: `deploy` aplica directamente y solo exige
-  `--yes` si el plan borra algo.
+  `--yes` si el plan borra algo (o deja de servir rutas con `--prune`).
 - Las credenciales por variables de entorno (`HOLA_API_KEY`/`HOLA_API_SECRET`)
   no tocan disco.
 - Con MCP, `hola mcp` da las mismas operaciones como herramientas; la guía
@@ -682,7 +786,7 @@ Herramientas (el resultado es el mismo JSON que `--json`; los errores llevan
 | `hola_logs {env?, source?, grep?, request_id?, limit?, since?}` | Últimos eventos (100 por defecto, 1000 como mucho, mensajes largos recortados, 256 KiB en total). Sin `follow`. |
 | `hola_whoami {env?}` | Proyecto de la API key y si coincide con el entorno (sin la key). |
 | `hola_open {env?}` | URL del proyecto (no abre el navegador). |
-| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, claves de config y nombres de secretos del proyecto (`config_keys`, `secrets`), contenedores (estado, tag, claves de `env` y nombres de secretos antiguos de run, nunca valores), routers y hosts. |
+| `hola_resources {env?}` | Lambdas (nombre, método, ruta), bases de datos con colecciones e índices, buckets, colas (`queues`), colecciones de KVNode (`kv`), claves de config y nombres de secretos del proyecto (`config_keys`, `secrets`), contenedores (estado, tag, claves de `env` y nombres de secretos antiguos de run, nunca valores), routers y hosts. |
 | `hola_db_find {env?, database, collection, filter?, limit?}` | Consulta de solo lectura de una colección (1 documento por defecto, 200 como mucho). `filter` es un filtro (`{"name": "Ana"}`) o un cuerpo de `find` de inceptiondb (`{"index": "by-id", "value": "x"}`). |
 | `hola_pull {dir, env?, force?, skip_routers?}` | `hola pull --dir`. |
 
@@ -696,8 +800,8 @@ Seguridad:
 
 - `dir` es relativo al directorio de trabajo del servidor y tiene que quedar
   dentro (se rechazan las rutas absolutas de fuera, `..` y los enlaces
-  simbólicos que salen). Las rutas del manifiesto (`static.dir`, `file` de
-  las lambdas) también: ninguna herramienta lee o escribe fuera
+  simbólicos que salen). Las rutas del manifiesto (`static.dir`, `file` e
+  `include` de las lambdas) también: ninguna herramienta lee o escribe fuera
   (`path_outside_root`). Solo `hola_pull` escribe, y solo en `dir`.
 - Las credenciales salen de `HOLA_API_KEY`/`HOLA_API_SECRET` o de
   `hola login`, como en la CLI, y nunca aparecen en las respuestas.
