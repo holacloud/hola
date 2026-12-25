@@ -236,6 +236,27 @@ func DesiredRouters(current []json.RawMessage, m *manifest.Manifest, bucketID st
 			}
 		}
 	}
+	if !ownsSite {
+		// the site routers stay as they are: say what they serve
+		for _, r := range all {
+			bucket, _ := r.Config["bucket"].(string)
+			if name := o.Buckets[bucket]; NormalizeType(r.Type) == "static" && name != "" {
+				for _, h := range r.Hosts {
+					for _, p := range normPaths(r.Paths) {
+						kept.add(strings.ToLower(h.Name), Route{Type: "static", Path: p, For: "bucket " + name})
+					}
+				}
+			}
+		}
+		for _, l := range o.OrphanLambdas {
+			p := manifest.NormalizeRoutePath(manifest.RoutePrefix(l.Path))
+			for _, h := range hosts {
+				if to, ok := now.match(strings.ToLower(h.Name), p); ok && to.kind == "lambda" {
+					kept.add(strings.ToLower(h.Name), Route{Type: "lambda", Path: p, For: "lambda " + l.Name})
+				}
+			}
+		}
+	}
 	finish := func() (*RoutersResult, error) {
 		res.Routes = Routes{Kept: kept.sorted(), Removed: removed.sorted()}
 		res.Warnings = dedupe(res.Warnings)

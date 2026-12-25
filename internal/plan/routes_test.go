@@ -210,6 +210,12 @@ func TestContainerOutsideTheManifestAtRoot(t *testing.T) {
 	if res.Changed() || len(res.Warnings) != 0 {
 		t.Fatalf("changed: %s -> %s %v", shape(res.Before), shape(res.After), res.Warnings)
 	}
+	// a manifest without static nor lambdas changes nothing, and says what
+	// is served for the orphans
+	res = desired(t, raws(t, router("static", `["/"]`, `{"bucket":"b1"}`), router("lambda", `["/api"]`, `{}`)), &manifest.Manifest{}, "", RouterOptions{Buckets: site, OrphanLambdas: orphans("x /api/x")})
+	if got := routes(res.Routes.Kept); res.Managed || got != "static / (bucket site); lambda /api/x (lambda x)" {
+		t.Fatalf("kept: %s", got)
+	}
 	res = desired(t, cur, &manifest.Manifest{Lambdas: lambdas("/api/x")}, "", RouterOptions{OrphanContainers: []string{"web"}})
 	if got := routes(res.Routes.Kept); got != "container / (container web)" {
 		t.Fatalf("kept: %s", got)
