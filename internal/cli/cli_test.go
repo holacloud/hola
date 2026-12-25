@@ -575,9 +575,9 @@ func TestInitAndValidate(t *testing.T) {
 	if _, _, code := runIn(t, dir, "init"); code != ExitUsage {
 		t.Fatal("init overwrote the manifest")
 	}
-	os.WriteFile(filepath.Join(dir, "hola.yaml"), []byte(readFile(t, filepath.Join(dir, "hola.yaml"))+"queues:\n  web: {}\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "hola.yaml"), []byte(readFile(t, filepath.Join(dir, "hola.yaml"))+"topics:\n  web: {}\n"), 0o644)
 	out, _, code = runIn(t, dir, "validate", "--json")
-	if code != 0 || !strings.Contains(out, `unknown key \"queues\"`) {
+	if code != 0 || !strings.Contains(out, `unknown key \"topics\"`) {
 		t.Fatalf("unknown top level key must be a warning: %d %s", code, out)
 	}
 	// the default environment is the only one

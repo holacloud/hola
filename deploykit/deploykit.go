@@ -79,6 +79,15 @@ type Change struct {
 	Applied  bool   `json:"applied,omitempty"`
 }
 
+// Route is a path of the project served by a router.
+type Route struct {
+	Type   string   `json:"type"` // static, lambda or container
+	Path   string   `json:"path"`
+	Hosts  []string `json:"hosts"`
+	For    string   `json:"for"`
+	Reason string   `json:"reason,omitempty"`
+}
+
 // Result of a deploy (also returned, partial, with an error).
 type Result struct {
 	Env       string         `json:"env"`
@@ -87,7 +96,11 @@ type Result struct {
 	Summary   map[string]int `json:"summary"`
 	Applied   int            `json:"applied"`
 	Hosts     []string       `json:"hosts,omitempty"`
-	Warnings  []string       `json:"warnings"`
+	// KeptRoutes are served only for resources that are not in the
+	// manifest; RemovedRoutes stop being served with this deploy.
+	KeptRoutes    []Route  `json:"kept_routes,omitempty"`
+	RemovedRoutes []Route  `json:"removed_routes,omitempty"`
+	Warnings      []string `json:"warnings"`
 }
 
 // Error is a deploy error with a stable code and a hint for the user.
@@ -202,6 +215,16 @@ func Deploy(ctx context.Context, o Options) (*Result, error) {
 				line += " (" + ch.Detail + ")"
 			}
 			logf("%s", line)
+		}
+	}
+	if p.Routes != nil {
+		for _, r := range p.Routes.Kept {
+			res.KeptRoutes = append(res.KeptRoutes, Route(r))
+			logf("  route kept for a resource that is not in hola.yaml: %s", r)
+		}
+		for _, r := range p.Routes.Removed {
+			res.RemovedRoutes = append(res.RemovedRoutes, Route(r))
+			logf("  route that stops being served: %s", r)
 		}
 	}
 	for _, w := range p.Warnings {
@@ -353,6 +376,11 @@ func confine(root string, m *manifest.Manifest) error {
 	for i, l := range m.Lambdas {
 		if err := check(fmt.Sprintf("lambdas[%d].file", i), l.File); err != nil {
 			return err
+		}
+		for j, inc := range l.Include {
+			if err := check(fmt.Sprintf("lambdas[%d].include[%d]", i, j), inc); err != nil {
+				return err
+			}
 		}
 	}
 	for i, c := range m.Containers {

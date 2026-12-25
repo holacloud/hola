@@ -32,7 +32,7 @@ environments:
 # static: { dir: public/, path: /, spa: false, bucket: site }
 
 # lambdas:
-#   - { name: hello, method: GET, path: /api/hello, file: api/hello.js }
+#   - { name: hello, method: GET, path: /api/hello, file: api/hello.js }   # include: [lib/util.js]
 
 # databases:
 #   main:
@@ -40,6 +40,8 @@ environments:
 #       items: { indexes: [ { name: by-id, field: id, type: map } ] }
 
 # buckets: [uploads]
+# queues: [jobs]
+# kv: [sessions]
 # config: { GREETING: hola }            # not secret: container env and ${config.GREETING}
 # secrets: [API_TOKEN]                  # names only: hola secrets set API_TOKEN
 # containers:
@@ -194,7 +196,7 @@ func addPlanFlags(fs interface {
 	Bool(string, bool, string) *bool
 }) planFlags {
 	return planFlags{
-		prune:       fs.Bool("prune", false, "delete resources of the project that are not in the manifest"),
+		prune:       fs.Bool("prune", false, "delete resources of the project that are not in the manifest, and stop serving their routes (buckets, queues and kv with data are kept)"),
 		skipRouters: fs.Bool("skip-routers", false, "do not read or change the routers of the project"),
 		verbose:     fs.Bool("verbose", false, "list unchanged resources too"),
 	}
@@ -238,6 +240,26 @@ func withManifestWarnings(p *plan.Plan, t *deploy.Target) {
 }
 
 const maxOrphansListed = 10
+
+// printRoutes lists the routes that are served only for orphans, and the
+// ones that stop being served.
+func (a *App) printRoutes(p *plan.Plan) {
+	if p.Routes == nil {
+		return
+	}
+	if len(p.Routes.Kept) > 0 {
+		a.printf("  routes kept for resources that are not in the manifest (--prune stops serving them):\n")
+		for _, r := range p.Routes.Kept {
+			a.printf("      %s\n", r)
+		}
+	}
+	if len(p.Routes.Removed) > 0 {
+		a.printf("  routes that STOP being served:\n")
+		for _, r := range p.Routes.Removed {
+			a.printf("      %s\n", r)
+		}
+	}
+}
 
 var symbols = map[string]string{plan.Create: "+", plan.Update: "~", plan.Delete: "-", plan.Noop: "=", plan.Orphan: "?", plan.Skip: "!", plan.Missing: "*"}
 
@@ -285,6 +307,7 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 		}
 		a.printf("  ? %d orphans not in the manifest (%s): --verbose lists them, --prune deletes them\n", p.Summary[plan.Orphan], strings.Join(parts, ", "))
 	}
+	a.printRoutes(p)
 	if hidden > 0 {
 		a.printf("  = %d unchanged (--verbose lists them)\n", hidden)
 	}
@@ -292,6 +315,12 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	a.printf("%d to create, %d to update, %d to delete, %d unchanged, %d orphans\n", s[plan.Create], s[plan.Update], s[plan.Delete], s[plan.Noop], s[plan.Orphan])
 	if s[plan.Missing] > 0 {
 		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses until they are set)\n", s[plan.Missing])
+	}
+	if p.Limits != nil && len(p.Limits.Exceeded) > 0 {
+		a.printf("over the plan %s (deploy refuses until it fits):\n", p.Limits.Plan)
+		for _, e := range p.Limits.Exceeded {
+			a.printf("  %s\n", e.Message)
+		}
 	}
 	for _, w := range p.Warnings {
 		if p.App != nil && p.App.Mismatch && w == p.App.Message() {
@@ -372,9 +401,14 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 				return platform.Errorf("canceled", "", "deploy canceled")
 			}
 		} else if p.HasDeletes() {
-			return platform.Errorf("confirmation_required", "add --yes to delete without a terminal", "the plan deletes %d resources", p.Summary[plan.Delete])
+			msg := fmt.Sprintf("the plan deletes %d resources", p.Summary[plan.Delete])
+			if n := p.PrunedRoutes(); n > 0 {
+				msg += fmt.Sprintf(" and stops serving %d routes", n)
+			}
+			return platform.Errorf("confirmation_required", "add --yes to delete without a terminal", "%s", msg)
 		}
 	}
+	planned := len(p.Warnings) // already printed
 	var applied []*plan.Change
 	err = p.Apply(ctx, func(ch *plan.Change, err error) {
 		if err == nil {
@@ -384,6 +418,11 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 			}
 		}
 	})
+	if !a.json {
+		for _, w := range p.Warnings[planned:] {
+			a.warnf("%s", w)
+		}
+	}
 	if err != nil {
 		if a.json {
 			out := deployOutput(p, applied, false)

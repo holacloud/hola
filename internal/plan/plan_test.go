@@ -49,7 +49,7 @@ const lambdaRouter = `{"type":"LAMBDA","hosts":[{"name":"a.hola.cloud","verified
 func TestDesiredRoutersStaticAndLambdas(t *testing.T) {
 	proxy := `{"type":"proxy","hosts":[{"name":"b.example.com","verified":true}],"paths":["/"],"config":{"destination":"https://x.org"}}`
 	m := &manifest.Manifest{Static: &manifest.Static{Dir: "public", SPA: true}, Lambdas: lambdas("/api/items", "/api/items/{id}")}
-	res, err := DesiredRouters(raws(t, lambdaRouter, proxy), m, "bucket-1")
+	res, err := DesiredRouters(raws(t, lambdaRouter, proxy), m, "bucket-1", RouterOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestDesiredRoutersStaticAndLambdas(t *testing.T) {
 		t.Fatalf("warnings: %v", res.Warnings)
 	}
 	// applying the result again is a no-op
-	again, err := DesiredRouters(res.Routers, m, "bucket-1")
+	again, err := DesiredRouters(res.Routers, m, "bucket-1", RouterOptions{})
 	if err != nil || again.Changed() {
 		t.Fatalf("not idempotent: %v\n%v\n%v", err, again.Before, again.After)
 	}
@@ -86,7 +86,7 @@ func TestDesiredRoutersStaticAndLambdas(t *testing.T) {
 
 func TestDesiredRoutersLambdaOnlyMatchesLegacyRouter(t *testing.T) {
 	m := &manifest.Manifest{Lambdas: lambdas("/whoami")}
-	res, err := DesiredRouters(raws(t, lambdaRouter), m, "")
+	res, err := DesiredRouters(raws(t, lambdaRouter), m, "", RouterOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestDesiredRoutersLambdaOnlyMatchesLegacyRouter(t *testing.T) {
 
 func TestDesiredRoutersNothingToRoute(t *testing.T) {
 	cur := raws(t, lambdaRouter)
-	res, err := DesiredRouters(cur, &manifest.Manifest{}, "")
+	res, err := DesiredRouters(cur, &manifest.Manifest{}, "", RouterOptions{})
 	if err != nil || res.Managed || res.Changed() || !reflect.DeepEqual(res.Routers, cur) {
 		t.Fatalf("routers must be left alone: %+v %v", res, err)
 	}
@@ -106,7 +106,7 @@ func TestDesiredRoutersNothingToRoute(t *testing.T) {
 func TestDesiredRoutersPathTakenOnEveryHost(t *testing.T) {
 	proxy := `{"type":"proxy","hosts":[{"name":"a.hola.cloud","verified":true}],"paths":["/api/items/"],"config":{"destination":"https://x.org"}}`
 	m := &manifest.Manifest{Static: &manifest.Static{Dir: "public"}, Lambdas: lambdas("/api/items/{id}", "/whoami")}
-	res, err := DesiredRouters(raws(t, proxy), m, "b")
+	res, err := DesiredRouters(raws(t, proxy), m, "b", RouterOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestDesiredRoutersPathTakenOnEveryHost(t *testing.T) {
 func TestDesiredRoutersSkipsUnverifiedHosts(t *testing.T) {
 	cur := `{"type":"","hosts":[{"name":"a.hola.cloud","verified":true},{"name":"new.example.com","verified":false}],"config":null}`
 	m := &manifest.Manifest{Static: &manifest.Static{Dir: "public", Path: "/app/"}, Lambdas: lambdas("/app2/{x}")}
-	res, err := DesiredRouters(raws(t, cur), m, "b")
+	res, err := DesiredRouters(raws(t, cur), m, "b", RouterOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestDesiredRoutersContainers(t *testing.T) {
 	other := `{"type":"container","hosts":[{"name":"a.hola.cloud","verified":true}],"paths":["/other"],"config":{"service":"hand-made"}}`
 	mine := `{"type":"container","hosts":[{"name":"a.hola.cloud","verified":true}],"paths":["/old"],"config":{"service":"api"}}`
 	m := &manifest.Manifest{Containers: []manifest.Container{{Name: "api", Path: "/svc/"}, {Name: "worker"}}}
-	res, err := DesiredRouters(raws(t, lambdaRouter, other, mine), m, "")
+	res, err := DesiredRouters(raws(t, lambdaRouter, other, mine), m, "", RouterOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,12 +198,12 @@ func TestDesiredRoutersContainers(t *testing.T) {
 	}
 	// no path: its router is removed
 	m.Containers[0].Path = ""
-	res, _ = DesiredRouters(raws(t, lambdaRouter, other, mine), m, "")
+	res, _ = DesiredRouters(raws(t, lambdaRouter, other, mine), m, "", RouterOptions{})
 	if len(res.Routers) != 2 || !res.Changed() {
 		t.Fatalf("router of a container without path not removed: %s", res.Routers)
 	}
 	// nothing of the manifest routed: routers left alone
-	res, _ = DesiredRouters(raws(t, lambdaRouter, other), m, "")
+	res, _ = DesiredRouters(raws(t, lambdaRouter, other), m, "", RouterOptions{})
 	if res.Changed() || len(res.Routers) != 2 {
 		t.Fatalf("changed: %s", res.Routers)
 	}

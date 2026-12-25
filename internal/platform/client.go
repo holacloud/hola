@@ -26,6 +26,8 @@ const (
 	ServiceFiles       = "files"
 	ServiceLogs        = "instantlogs"
 	ServiceRun         = "run"
+	ServiceQueues      = "queues"
+	ServiceKV          = "kvnode"
 )
 
 // DefaultDomain is the public hola.cloud platform.

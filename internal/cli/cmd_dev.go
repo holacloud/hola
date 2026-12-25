@@ -287,6 +287,9 @@ func (d *devDeployer) setWatch(m *manifest.Manifest) {
 		}
 		for _, l := range m.Lambdas {
 			list = append(list, filepath.Clean(m.Abs(l.File)))
+			for _, inc := range l.Include {
+				list = append(list, filepath.Clean(m.Abs(inc)))
+			}
 		}
 	}
 	d.mu.Lock()

@@ -99,14 +99,18 @@ func containerTag(m *manifest.Manifest, ct manifest.Container) (string, string, 
 }
 
 // wantConfig is the run config of a container on top of the current one.
-func wantConfig(m *manifest.Manifest, ct manifest.Container, cur platform.RunConfig) platform.RunConfig {
+// pending are the names in its env whose id is not known yet.
+func wantConfig(m *manifest.Manifest, ct manifest.Container, cur platform.RunConfig, v manifest.Values) (want platform.RunConfig, pending []string, err error) {
 	mem, _ := ct.MemoryBytes()
 	out := cur
 	out.InternalPort = ct.InternalPort()
 	out.CPUs = ct.CPUs()
 	out.MemoryBytes = mem
-	out.Env = m.ContainerEnv(ct)
-	return out
+	out.Env, pending, err = m.RenderContainerEnv(ct, v)
+	if err != nil {
+		return out, nil, fmt.Errorf("container %s: %w", ct.Name, err)
+	}
+	return out, pending, nil
 }
 
 // configDiff lists the differences of the managed fields (env keys only:
@@ -167,6 +171,8 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 		byRepo[st.RunServices[i].Repository] = &st.RunServices[i]
 	}
 	managed := map[string]bool{}
+	first := len(p.Changes)
+	var steps []containerStep // for the limits of the plan
 	for _, ct := range m.Containers {
 		ct := ct
 		repo := Repository(p.ProjectID, ct.Name)
@@ -205,7 +211,20 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 		if rp := ct.RoutePath(); rp != "" {
 			desc += ", at " + rp
 		}
+		var cur0 platform.RunConfig
+		if svc != nil {
+			cur0 = svc.DesiredConfig
+		}
+		want, pending, err := wantConfig(m, ct, cur0, p.values(p.Env))
+		if err != nil {
+			return err
+		}
+		step := containerStep{name: ct.Name, exists: svc != nil, active: svc != nil && !svc.Suspended, cur: cur0, want: want}
 		if svc == nil {
+			steps = append(steps, step)
+			if len(pending) > 0 {
+				desc += ", env with the ids of " + strings.Join(pending, ", ") + " (created in this deploy)"
+			}
 			ch := &Change{Resource: ResContainer, Name: ct.Name, Action: Create, Detail: desc + " (" + tag + ")", apply: func(ctx context.Context) error {
 				if err := c.CreateRunService(ctx, repo); err != nil && !platform.IsStatus(err, 409) {
 					return err
@@ -218,8 +237,10 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 		if f := svc.LastFailed(); f != nil {
 			p.warn("container %s: the last deployment (%s) failed: %s", ct.Name, f.Reference, truncate(f.Error, 300))
 		}
-		want := wantConfig(m, ct, svc.DesiredConfig)
 		diffs := configDiff(svc.DesiredConfig, want)
+		if len(pending) > 0 {
+			diffs = append(diffs, "ids of "+strings.Join(pending, ", ")+" (created in this deploy)")
+		}
 		cfgChanged := len(diffs) > 0
 		cur := svc.Current()
 		needPush := cur == nil || cur.Reference != tag
@@ -255,6 +276,7 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 			p.add(&Change{Resource: ResContainer, Name: ct.Name, Action: Noop, Detail: desc + " (" + tag + ", " + status + ")"})
 			continue
 		}
+		steps = append(steps, step)
 		suspended := svc.Suspended
 		p.add(&Change{Resource: ResContainer, Name: ct.Name, Action: Update, Detail: strings.Join(diffs, ", "), apply: func(ctx context.Context) error {
 			if suspended {
@@ -271,8 +293,11 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 		}
 	}
 	if !m.Declared("containers") {
+		p.planLimits(c, steps, nil)
 		return nil
 	}
+	stopAt := len(p.Changes)
+	var stopped []platform.RunConfig
 	orphans := append([]platform.RunService(nil), st.RunServices...)
 	sort.Slice(orphans, func(i, j int) bool { return orphans[i].Repository < orphans[j].Repository })
 	for _, svc := range orphans {
@@ -280,12 +305,18 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 			continue // a stopped orphan is what --prune leaves
 		}
 		repo := svc.Repository
-		if p.Prune {
-			p.pruned = append(p.pruned, svc.Name())
-		}
+		p.orphanContainers = append(p.orphanContainers, svc.Name())
+		stopped = append(stopped, svc.DesiredConfig)
 		p.orphan(&Change{Resource: ResContainer, Name: svc.Name(), Detail: repo + ": --prune stops it and removes its container routers (run has no delete; images and config are kept)", apply: func(ctx context.Context) error {
 			return c.StopRunService(ctx, repo)
 		}})
+	}
+	if p.planLimits(c, steps, stopped) {
+		// the plan has no room for both: stop them before
+		changes := append([]*Change{}, p.Changes[:first]...)
+		changes = append(changes, p.Changes[stopAt:]...)
+		p.Changes = append(changes, p.Changes[first:stopAt]...)
+		p.warn("--prune stops %s before starting the containers of hola.yaml (the plan has no room for all of them): their routes fail until the deploy ends", strings.Join(p.orphanContainers, ", "))
 	}
 	return nil
 }
@@ -306,7 +337,11 @@ func (p *Plan) deployContainer(ctx context.Context, c *platform.Client, m *manif
 		return err
 	}
 	if saveConfig {
-		want := wantConfig(m, ct, svc.DesiredConfig)
+		// again: now the ids of what this deploy created are known
+		want, _, err := wantConfig(m, ct, svc.DesiredConfig, p.values(p.Env))
+		if err != nil {
+			return err
+		}
 		if err := c.SetRunConfig(ctx, repo, want); err != nil {
 			return err
 		}

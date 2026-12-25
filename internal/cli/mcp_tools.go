@@ -28,14 +28,14 @@ type validateIn struct {
 type planIn struct {
 	Dir         string `json:"dir,omitempty" jsonschema:"directory of hola.yaml, relative to the server working directory (default: the working directory)"`
 	Env         string `json:"env,omitempty" jsonschema:"environment of hola.yaml (default: HOLA_ENV or the only one)"`
-	Prune       bool   `json:"prune,omitempty" jsonschema:"plan the deletion of the orphans (resources not in hola.yaml)"`
+	Prune       bool   `json:"prune,omitempty" jsonschema:"plan the deletion of the orphans (resources not in hola.yaml) and of their routes"`
 	SkipRouters bool   `json:"skip_routers,omitempty" jsonschema:"do not read or change the routers of the project"`
 }
 
 type deployIn struct {
 	Dir         string `json:"dir,omitempty" jsonschema:"directory of hola.yaml, relative to the server working directory (default: the working directory)"`
 	Env         string `json:"env,omitempty" jsonschema:"environment of hola.yaml (default: HOLA_ENV or the only one)"`
-	Prune       bool   `json:"prune,omitempty" jsonschema:"also delete the orphans (resources not in hola.yaml); only when the user asked for it"`
+	Prune       bool   `json:"prune,omitempty" jsonschema:"also delete the orphans (resources not in hola.yaml) and stop serving their routes; only when the user asked for it"`
 	SkipRouters bool   `json:"skip_routers,omitempty" jsonschema:"do not read or change the routers of the project"`
 	ReplaceApp  string `json:"replace_app,omitempty" jsonschema:"only when the plan has app.mismatch and the user explicitly wants to replace that app: its name (app.deployed)"`
 	Confirm     bool   `json:"confirm" jsonschema:"must be true: the plan was reviewed and the user wants it applied"`
@@ -82,23 +82,23 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_validate",
 		Annotations: readOnly("Validate hola.yaml"),
-		Description: "Check hola.yaml without calling the platform: syntax, unknown keys, files, ${db.x} templates. " +
+		Description: "Check hola.yaml without calling the platform: syntax, unknown keys, files (lambda code and its include files, with file and line of syntax errors), static headers, ${db.x} templates in lambda code and containers[].env. " +
 			"Run it after every edit of the manifest or the lambda code, before hola_plan. Returns {valid, errors, warnings}.",
 	}, h.validate)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_plan",
 		Annotations: readOnly("Plan a deploy"),
-		Description: "Show what hola_deploy would change in an environment, changing nothing. Returns changes[] " +
-			"(action create/update/delete/noop/orphan/missing/skip), summary and warnings. " +
-			"Run it before every hola_deploy and tell the user the changes. orphan = not in hola.yaml (deleted only with prune). " +
-			"app.mismatch: the project has ANOTHER app (app.deployed): stop and ask the user. " +
-			"missing = a secret without value: the user runs `hola secrets set NAME` (never handle secret values).",
+		Description: "Show what hola_deploy would change, changing nothing; run it before every deploy and tell the user. changes[]: " +
+			"orphan = not in hola.yaml (only prune deletes it), missing = secret without value (the user runs `hola secrets set NAME`). " +
+			"routes.removed = paths that stop answering; routes.kept = served only for orphans. " +
+			"limits.exceeded not empty: deploy fails with plan_limit. " +
+			"app.mismatch: the project has ANOTHER app (app.deployed): stop and ask the user.",
 	}, h.plan)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_deploy",
 		Annotations: &mcp.ToolAnnotations{Title: "Deploy hola.yaml", DestructiveHint: ptr(true), IdempotentHint: true},
-		Description: "Apply hola.yaml to an environment: databases, collections, indexes, buckets, static files, lambdas, containers (docker build/push and run deploy, waits until running), routers. Idempotent. " +
-			"Requires confirm: true, only after reviewing hola_plan. prune: true also deletes every orphan of the plan: use it only when the user asked to delete. " +
+		Description: "Apply hola.yaml to an environment: databases, indexes, buckets, queues, kv, static files, lambdas, containers (docker build/push, waits until running), routers. Idempotent. " +
+			"Requires confirm: true, only after reviewing hola_plan. prune: true also deletes every orphan (not the data of buckets, queues, kv) and its routes: only when the user asked to delete. " +
 			"Returns {ok, applied, plan, hosts}; afterwards hola_plan should show no changes and hola_logs shows the lambda logs.",
 	}, h.deploy)
 	mcp.AddTool(s, &mcp.Tool{
@@ -122,7 +122,7 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_resources",
 		Annotations: readOnly("Project resources"),
-		Description: "What exists now in the project of an environment: lambdas (name, method, path), databases with collections and indexes, buckets, project config keys and secret names (config_keys, secrets: never values), containers (run services: status, image tag, env keys and legacy per-container secret names, never values), routers and hosts. " +
+		Description: "What exists now in the project of an environment: lambdas (name, method, path), databases with collections and indexes, buckets, queues, kv (KVNode collections), project config keys and secret names (config_keys, secrets: never values), containers (run services: status, image tag, env keys and legacy per-container secret names, never values), routers and hosts. " +
 			"Read-only; use it to inspect a project, find orphans or before hola_db_find.",
 	}, h.resources)
 	mcp.AddTool(s, &mcp.Tool{
@@ -134,7 +134,7 @@ func (h *mcpServer) addTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "hola_pull",
 		Annotations: &mcp.ToolAnnotations{Title: "Export the project", DestructiveHint: ptr(false)},
-		Description: "Export the project into dir (inside the working directory): hola.yaml (merged with an existing one), lambda code with ${db.x} placeholders and the static site. " +
+		Description: "Export the project into dir (inside the working directory): hola.yaml (merged with an existing one), lambda code with ${db.x} placeholders (include files apart), the static site and its headers, buckets, queues, kv, containers and secret names. " +
 			"Local files that differ are kept and reported as conflicts unless force: true. Use it to start managing an existing project as code; then hola_plan should show no changes.",
 	}, h.pull)
 }
@@ -350,6 +350,16 @@ func describeResources(t *deploy.Target, st *plan.State) map[string]any {
 		"lambdas":    lambdas,
 		"databases":  dbs,
 		"buckets":    buckets,
+	}
+	if st.QueuesErr != nil {
+		out["queues_error"] = platform.AsError(st.QueuesErr)
+	} else {
+		out["queues"] = st.QueueNames()
+	}
+	if st.KVErr != nil {
+		out["kv_error"] = platform.AsError(st.KVErr)
+	} else {
+		out["kv"] = st.KVNames()
 	}
 	// project config and secrets (Glue): names only, never values
 	if st.ConfigErr != nil {

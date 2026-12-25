@@ -2,8 +2,8 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
@@ -35,6 +35,8 @@ const (
 	ResCollection = "collection"
 	ResIndex      = "index"
 	ResBucket     = "bucket"
+	ResQueue      = "queue"
+	ResKV         = "kv"
 	ResFile       = "file"
 	ResConfig     = "config"
 	ResSecret     = "secret"
@@ -72,6 +74,8 @@ type Plan struct {
 	Hosts         []string          `json:"hosts,omitempty"`
 	Warnings      []string          `json:"warnings"`
 	App           *App              `json:"app,omitempty"`
+	// Routes kept for orphans and routes that stop being served (nil: none).
+	Routes *Routes `json:"routes,omitempty"`
 
 	ids *IDs
 	// blocked lists the secrets declared without a value in Glue: Apply
@@ -82,9 +86,14 @@ type Plan struct {
 	// configChanged is true when the plan changes the project config or
 	// secrets: running containers are redeployed to get them.
 	configChanged bool
-	// pruned are the orphan containers --prune stops: their container
-	// routers are removed too.
-	pruned []string
+	// Limits of the plan of the account, when the deploy starts or grows
+	// containers and the plan has limits.
+	Limits *Limits `json:"limits,omitempty"`
+	// pruneHelps: the deploy would fit with --prune.
+	pruneHelps bool
+	// orphanContainers are the active containers that are not in the
+	// manifest: --prune stops them and removes their container routers.
+	orphanContainers []string
 }
 
 // Options of the plan.
@@ -116,8 +125,26 @@ func (p *Plan) HasChanges() bool {
 	return false
 }
 
-// HasDeletes reports whether the plan deletes something.
+// PrunedRoutes is how many routes --prune stops serving.
+func (p *Plan) PrunedRoutes() int {
+	if !p.Prune || p.Routes == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range p.Routes.Removed {
+		if strings.Contains(r.Reason, "--prune") {
+			n++
+		}
+	}
+	return n
+}
+
+// HasDeletes reports whether the plan deletes something, or stops serving
+// routes because of --prune.
 func (p *Plan) HasDeletes() bool {
+	if p.PrunedRoutes() > 0 {
+		return true
+	}
 	for _, c := range p.Changes {
 		if c.Action == Delete {
 			return true
@@ -145,6 +172,8 @@ func Build(c *platform.Client, m *manifest.Manifest, st *State, o Options) (*Pla
 		return nil, err
 	}
 	p.planBuckets(c, m, st)
+	p.planNamed(queueKind(c), m, st.Queues)
+	p.planNamed(kvKind(c), m, st.KV)
 	p.planConfig(c, m, st)
 	if err := p.planLambdas(c, m, st, o.Env); err != nil {
 		return nil, err
@@ -173,11 +202,28 @@ func (p *Plan) SkipContainers(m *manifest.Manifest, reason string) {
 	p.summarize()
 }
 
+// SkipQueuesAndKV lists the queues and KVNode collections of the manifest as
+// skipped, with a warning.
+func (p *Plan) SkipQueuesAndKV(m *manifest.Manifest, reason string) {
+	if len(m.Queues)+len(m.KV) == 0 {
+		return
+	}
+	for _, name := range m.Queues {
+		p.add(&Change{Resource: ResQueue, Name: name, Action: Skip, Detail: "not created: " + reason})
+	}
+	for _, name := range m.KV {
+		p.add(&Change{Resource: ResKV, Name: name, Action: Skip, Detail: "not created: " + reason})
+	}
+	p.warn("%d queues and %d kv collections not created: %s", len(m.Queues), len(m.KV), reason)
+	p.summarize()
+}
+
 // Blocked returns why the plan can not be applied: secrets of hola.yaml
-// without a value in the project.
+// without a value in the project, or containers that the plan of the account
+// does not allow.
 func (p *Plan) Blocked() error {
 	if len(p.blocked) == 0 {
-		return nil
+		return p.limitsError()
 	}
 	return platform.Errorf("missing_secrets", "store them with `hola secrets set <NAME>` (value from stdin or --from-env), then deploy again", "secrets without value on the platform: %s", strings.Join(p.blocked, "; "))
 }
@@ -197,6 +243,11 @@ func (p *Plan) Apply(ctx context.Context, done func(*Change, error)) error {
 			continue
 		}
 		err := c.apply(ctx)
+		if errors.Is(err, errKept) { // it has data now: it stays, with a warning
+			c.Action, c.NoPrune, c.Detail = Orphan, true, "not deleted: it is not empty any more, or that can not be known"
+			p.summarize()
+			continue
+		}
 		if done != nil {
 			done(c, err)
 		}
@@ -390,6 +441,21 @@ func (p *Plan) values(env string) manifest.Values {
 	return manifest.Values{Env: env, DBs: p.ids.DBs, Buckets: p.ids.Buckets, Config: p.config}
 }
 
+// locate adds the source file to a syntax error of a lambda with include.
+func locate(l manifest.Lambda, code string, err error) error {
+	if err == nil {
+		return nil
+	}
+	e := platform.AsError(err)
+	at := manifest.LocateError(l, code, e.Message)
+	if at == "" {
+		return err
+	}
+	out := *e
+	out.Message += " (that is " + at + ")"
+	return &out
+}
+
 func (p *Plan) planLambdas(c *platform.Client, m *manifest.Manifest, st *State, env string) error {
 	byName := map[string][]platform.Lambda{}
 	for _, l := range st.Lambdas {
@@ -399,17 +465,17 @@ func (p *Plan) planLambdas(c *platform.Client, m *manifest.Manifest, st *State, 
 	for _, ml := range m.Lambdas {
 		ml := ml
 		managed[ml.Name] = true
-		src, err := os.ReadFile(m.Abs(ml.File))
+		src, err := m.Source(ml)
 		if err != nil {
 			return platform.Errorf("invalid_manifest", "", "lambda %s: %v", ml.Name, err)
 		}
-		code, pending, err := manifest.Render(string(src), p.values(env))
+		code, pending, err := manifest.Render(src, p.values(env))
 		if err != nil {
 			return platform.Errorf("invalid_template", "placeholders: ${db.<name>}, ${bucket.<name>}, ${env}; write $${...} for a literal", "lambda %s (%s): %v", ml.Name, ml.File, err)
 		}
 		method := strings.ToUpper(ml.Method)
 		render := func() (string, error) {
-			out, _, err := manifest.Render(string(src), p.values(env))
+			out, _, err := manifest.Render(src, p.values(env))
 			return out, err
 		}
 		existing := byName[ml.Name]
@@ -421,7 +487,7 @@ func (p *Plan) planLambdas(c *platform.Client, m *manifest.Manifest, st *State, 
 				}
 				lang := ml.Lang()
 				_, err = c.CreateLambda(ctx, platform.LambdaInput{Name: &ml.Name, Method: &method, Path: &ml.Path, Code: &code, Language: &lang})
-				return err
+				return locate(ml, code, err)
 			}})
 		} else {
 			cur := existing[0]
@@ -473,7 +539,7 @@ func (p *Plan) planLambdas(c *platform.Client, m *manifest.Manifest, st *State, 
 						return nil
 					}
 					_, err = c.ModifyLambda(ctx, id, in)
-					return err
+					return locate(ml, code, err)
 				}})
 			}
 			if len(existing) > 1 {

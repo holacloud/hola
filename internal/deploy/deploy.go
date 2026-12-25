@@ -92,8 +92,8 @@ type PlanOptions struct {
 // Plan reads the state and computes the plan.
 func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
 	m := t.Manifest
-	if t.NoRun && len(m.Containers) > 0 {
-		m = m.WithoutContainers()
+	if t.NoRun {
+		m = m.WithoutContainers().WithoutQueuesAndKV()
 	}
 	st, err := plan.ReadState(ctx, t.Client, m, plan.ReadOptions{ProjectID: t.ProjectID, SkipRouters: o.SkipRouters})
 	if err != nil {
@@ -110,6 +110,7 @@ func (t *Target) Plan(ctx context.Context, o PlanOptions) (*plan.Plan, error) {
 	p.ProjectSource, p.ProjectFolder = string(t.Selection.Source), t.Selection.Folder
 	if m != t.Manifest {
 		p.SkipContainers(t.Manifest, "hola dev does not run containers (deploy to a hola.cloud project to try them)")
+		p.SkipQueuesAndKV(t.Manifest, "hola dev does not run queues or kvnode (deploy to a hola.cloud project to try them)")
 	}
 	return p, nil
 }

@@ -170,7 +170,7 @@ func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func exitCode(e *platform.Error) int {
 	switch e.Code {
-	case "usage", "invalid_manifest", "invalid_template", "unknown_env", "manifest_not_found", "file_exists", "unknown_secret", "no_containers", "missing_secrets":
+	case "usage", "invalid_manifest", "invalid_template", "unknown_env", "manifest_not_found", "file_exists", "unknown_secret", "no_containers", "missing_secrets", "plan_limit":
 		return ExitUsage
 	case "missing_credentials", "unauthenticated", "project_mismatch", "project_required", "forbidden",
 		"access_denied", "expired_token", "already_used", "person_required", "device_login_unavailable":

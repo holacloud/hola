@@ -2,7 +2,7 @@
 
 `hola` manages a [hola.cloud](https://hola.cloud) project as code: one
 `hola.yaml` describes databases, a static site, JavaScript lambdas, buckets,
-config, secrets and containers, and
+queues, key-value collections, config, secrets and containers, and
 `hola deploy` makes an environment match it. Deploys are deterministic and
 idempotent: a second deploy changes nothing.
 
@@ -15,7 +15,11 @@ Use it through the MCP server (`hola mcp`, tools `hola_*`) or the CLI with
 2. `hola_validate` (`hola validate --json`): fix every error.
 3. `hola_plan` (`hola plan --json`): review `changes[].action`
    (`create`, `update`, `delete`, `noop`, `orphan`, `missing`, `skip`),
-   `summary` and `warnings`. Tell the user what will change. `missing` is a
+   `summary`, `routes`, `limits` and `warnings`. Tell the user what will
+   change. `routes.removed` are paths that answer now and will not: tell the
+   user before deploying. `routes.kept` are served only for resources that are
+   not in `hola.yaml`. `limits.exceeded` not empty: the plan of the account
+   does not allow the containers and deploy refuses (`plan_limit`). `missing` is a
    secret without value: ask the user to run `hola secrets set NAME` in their
    terminal (deploy refuses until then). `app.mismatch: true` means that the
    project has another app (`app.deployed`): stop and ask the user, it is
@@ -29,10 +33,12 @@ Rules:
 
 - Never use `prune` (`--prune`) unless the user asked to delete resources:
   it deletes every `orphan` of the plan (lambdas, databases, collections,
-  indexes, files, empty buckets, project config keys and secrets that are
+  indexes, files, empty buckets, queues and kv collections, project config keys and secrets that are
   not in `hola.yaml`, legacy per-container secrets in run) and stops orphan
-  containers. Data in a deleted database or
-  collection is lost. Orphans with `no_prune: true` (buckets with files) are
+  containers. It also stops serving the routes of those resources, even the
+  static site whose bucket stays because it has files. Data in a deleted database or
+  collection is lost. Orphans with `no_prune: true` (buckets, queues and kv
+  collections with data, or not known to be empty) are
   never deleted.
 - Never read, print, write or pass secret values. `secrets:` lists names
   only; values are stored by the user with `hola secrets set NAME` (stdin or
@@ -83,7 +89,8 @@ project and API key, deploys `hola.yaml` to the implicit environment `dev`
 (no need to declare it or to have a `project_id`) and redeploys when the
 manifest, the static dir or a lambda file changes. Use it to try changes
 before deploying anywhere else. It does not run containers: they show up
-as `skip` in the plan (with a warning) and everything else is deployed.
+as `skip` in the plan (with a warning) and everything else is deployed;
+the same for `queues` and `kv`.
 
 - Run `hola dev --json` in the background. One JSON object per line:
   wait for `{"event":"url","url":"http://<project>.localhost:18000/"}`,
@@ -116,9 +123,10 @@ static:                                # optional static site from a bucket
   path: /                              # served at (default /)
   spa: false                           # true: unknown paths serve index
   bucket: site                         # default site
+  headers: { X-Frame-Options: DENY }   # response headers; when declared, exactly these
 lambdas:
   - { name: save, method: POST, path: /api/items, file: api/save.js }
-  - { name: load, method: GET, path: "/api/items/{id}", file: api/load.js }
+  - { name: load, method: GET, path: "/api/items/{id}", file: api/load.js, include: [lib/util.js] }
 databases:
   main:
     collections:
@@ -127,6 +135,8 @@ databases:
           - { name: by-id, field: id, type: map }          # map | fts: field
           - { name: by-date, type: btree, fields: [created_at] }
 buckets: [uploads]                     # extra buckets; ${bucket.uploads}
+queues: [jobs]                         # Queues (in memory: created again by the next deploy after a restart)
+kv: [sessions]                         # KVNode collections
 config: { GREETING: hola }             # NOT secret, project config in Glue: hola.config("GREETING"), container env
 secrets: [API_TOKEN]                   # names only; values: hola secrets set (user); hola.secret("API_TOKEN"), container env
 containers:                            # run services <project-id>/<name>
@@ -134,7 +144,7 @@ containers:                            # run services <project-id>/<name>
     build: svc/                        # or image: nginx:1.27, or tag: v3 (already pushed)
     port: 8080                         # internal port (default 8080)
     path: /svc                         # Glue container router (optional)
-    env: { MODE: dev }                 # on top of config
+    env: { MODE: dev, DB: "${db.main}" }   # on top of config; same placeholders as lambda code
     cpu: 0.5                           # default 0.5
     memory: 512Mi                      # default 512Mi
 schedules:                             # validated only: NOT deployed (no cron yet)
@@ -151,7 +161,7 @@ schedules:                             # validated only: NOT deployed (no cron y
 - Quote paths with `{...}` inside inline maps: `path: "/api/items/{id}"`.
 - Lambdas must not live under the static path: with `static.path: /`, put
   them under a prefix such as `/api/`.
-- In lambda code, `${db.<name>}`, `${bucket.<name>}`, `${config.<KEY>}`
+- In lambda code and in `containers[].env`, `${db.<name>}`, `${bucket.<name>}`, `${config.<KEY>}`
   and `${env}` are replaced at deploy time. JavaScript template literals
   (`` `${x}` ``) are left alone; `$${db.main}` is a literal.
 - Config and secrets are per project, stored in Glue. Lambdas read them at
@@ -163,8 +173,20 @@ schedules:                             # validated only: NOT deployed (no cron y
   project config); after a config or secret change the plan redeploys them.
 - Names of config and secrets: `^[A-Z_][A-Z0-9_]{0,63}$`; at most 200 of
   each, 32 KiB per value, 256 KiB per project.
-- Buckets, containers: with the key present (even `[]`), the project's other
-  buckets/run services are orphans. `--prune` deletes only empty buckets and
+- `include` puts JavaScript files before the code of the lambda, in order,
+  as one script (no modules: `let`/`const` names must not repeat). Syntax
+  errors name the file and line; run time errors have the line of the joined
+  code. `hola pull` splits the files again.
+- `static.headers`: when declared the router has exactly those headers
+  (`{}` removes them all); when absent it keeps the ones it has. At most 32
+  and 8 KiB; no `Set-Cookie`, `Content-Length`, `Content-Encoding`, `ETag`,
+  `Last-Modified`, connection headers, `X-Hola-*`, `X-Glue-*`.
+- A deploy without `--prune` keeps serving the static site and the lambdas
+  of the project that are not in `hola.yaml`; a route of `hola.yaml` wins
+  over an orphan's route with the same path.
+- Buckets, queues, kv, containers: with the key present (even `[]`), the
+  project's other ones are orphans. `--prune` deletes only empty buckets,
+  queues and kv collections, and
   only stops containers (run has no delete), removing their container
   routers.
 - Containers: `build` runs `docker build` locally and uploads the image
@@ -229,6 +251,7 @@ Errors are `{"code", "message", "hint"}`; follow the hint.
 | `dev_not_running` | start `hola dev` in the project directory (local cloud, env `dev`) |
 | `path_outside_root` | MCP only: `dir` and the manifest paths (also `containers[].build`) must stay inside the server's working directory |
 | `missing_secrets` | the user runs `hola secrets set NAME` (never pass the value yourself) |
+| `plan_limit` | the plan of the account has no room for the containers: read the message and the hint (stop another one, less `cpu`/`memory`, bigger plan). Ask the user, never stop containers on your own |
 | `secrets_unavailable`, `secrets_disabled` | the platform has no project secrets (old Glue, or Glue without its secrets key): tell the user/operator |
 | `deploy_failed` | the container exited or failed its probe: `hola_logs` with `source: run`, fix, deploy again |
 | `docker_not_found`, `docker_failed` | docker is needed for `build`/`image` containers (`tag` needs none); read the docker output in the message |
