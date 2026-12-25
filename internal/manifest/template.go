@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-// Placeholders in lambda code, replaced at deploy time:
+// Placeholders in lambda code and in the env of containers, replaced at
+// deploy time:
 //
 //	${db.<name>}     id of the database <name> in the environment
 //	${bucket.<name>} id of the bucket <name> (static.bucket)

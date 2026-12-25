@@ -18,6 +18,10 @@ var (
 	// projectNameRe is the format of project config and secret names in
 	// Glue.
 	projectNameRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
+	// queueNameRe and kvNameRe are names that Queues and KVNode accept (a
+	// collection shares its 128 characters with the project id).
+	queueNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	kvNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,82}$`)
 	// run repository component (lowercase, no leading/trailing separator)
 	containerNameRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 	// docker tag syntax
@@ -61,6 +65,32 @@ func (m *Manifest) ContainerEnv(c Container) map[string]string {
 	}
 	return env
 }
+
+// RenderContainerEnv is ContainerEnv with the placeholders of the env of the
+// container replaced, as in the code of the lambdas. pending are the names
+// whose id is not known yet.
+func (m *Manifest) RenderContainerEnv(c Container, v Values) (env map[string]string, pending []string, err error) {
+	env = m.ContainerEnv(c)
+	for _, k := range SortedKeys(c.Env) {
+		out, p, err := Render(c.Env[k], v)
+		if err != nil {
+			return nil, nil, fmt.Errorf("env.%s: %w", k, err)
+		}
+		env[k] = out
+		for _, name := range p {
+			if !contains(pending, name) {
+				pending = append(pending, name)
+			}
+		}
+	}
+	return env, pending, nil
+}
+
+// ValidQueueName tells whether a queue can be in a manifest.
+func ValidQueueName(name string) bool { return queueNameRe.MatchString(name) }
+
+// ValidKVName tells whether a KVNode collection can be in a manifest.
+func ValidKVName(name string) bool { return kvNameRe.MatchString(name) }
 
 // RoutePath of a container ("" when it is not routed).
 func (c Container) RoutePath() string {
@@ -201,6 +231,26 @@ func (m *Manifest) validateSections() []string {
 		}
 	}
 
+	// queues and kv
+	for _, sec := range []struct {
+		key, what string
+		names     []string
+		valid     func(string) bool
+		max       int
+	}{{"queues", "queue", m.Queues, ValidQueueName, 128}, {"kv", "collection", m.KV, ValidKVName, 83}} {
+		seen = map[string]bool{}
+		for i, name := range sec.names {
+			p := fmt.Sprintf("%s[%d]", sec.key, i)
+			if !sec.valid(name) {
+				add(p, "invalid %s name %q (letters, digits, - _ and ., starting with a letter or digit, at most %d)", sec.what, name, sec.max)
+			}
+			if seen[name] {
+				add(p, "duplicated %s %q", sec.what, name)
+			}
+			seen[name] = true
+		}
+	}
+
 	// config and secrets
 	for _, k := range m.ConfigKeys() {
 		p := "config." + k
@@ -311,6 +361,11 @@ func (m *Manifest) validateSections() []string {
 			}
 			if contains(m.Secrets, k) {
 				add(ep, "%q is a secret: a name is either env or a secret", k)
+			}
+			for _, ref := range References(c.Env[k]) {
+				if err := m.checkRef(ref); err != nil {
+					add(ep, "%v", err)
+				}
 			}
 		}
 	}

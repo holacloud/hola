@@ -26,6 +26,8 @@ type Manifest struct {
 	Lambdas      []Lambda               `yaml:"lambdas,omitempty"`
 	Databases    map[string]Database    `yaml:"databases,omitempty"`
 	Buckets      []string               `yaml:"buckets,omitempty"`
+	Queues       []string               `yaml:"queues,omitempty"`
+	KV           []string               `yaml:"kv,omitempty"`
 	Config       map[string]string      `yaml:"config,omitempty"`
 	Secrets      []string               `yaml:"secrets,omitempty"`
 	Containers   []Container            `yaml:"containers,omitempty"`
@@ -60,13 +62,27 @@ func (m *Manifest) Declare(key string) {
 func (m *Manifest) WithoutContainers() *Manifest {
 	c := *m
 	c.Containers = nil
-	c.declared = map[string]bool{}
+	c.undeclare("containers")
+	return &c
+}
+
+// WithoutQueuesAndKV is a copy of the manifest without queues and kv, for
+// platforms without those services (the local cloud of hola dev).
+func (m *Manifest) WithoutQueuesAndKV() *Manifest {
+	c := *m
+	c.Queues, c.KV = nil, nil
+	c.undeclare("queues", "kv")
+	return &c
+}
+
+func (m *Manifest) undeclare(keys ...string) {
+	declared := map[string]bool{}
 	for k, v := range m.declared {
-		if k != "containers" {
-			c.declared[k] = v
+		if !contains(keys, k) {
+			declared[k] = v
 		}
 	}
-	return &c
+	m.declared = declared
 }
 
 // Environment is one deploy target: a project of a platform domain. Without
@@ -91,11 +107,13 @@ type Static struct {
 
 // Lambda is a JavaScript function served at method + path.
 type Lambda struct {
-	Name     string `yaml:"name"`
-	Method   string `yaml:"method"`
-	Path     string `yaml:"path"`
-	File     string `yaml:"file"`
-	Language string `yaml:"language,omitempty"`
+	Name   string `yaml:"name"`
+	Method string `yaml:"method"`
+	Path   string `yaml:"path"`
+	File   string `yaml:"file"`
+	// Include are JavaScript files put before the code of the lambda.
+	Include  []string `yaml:"include,omitempty"`
+	Language string   `yaml:"language,omitempty"`
 }
 
 // Database is an inceptiondb database (named after its key).
@@ -197,7 +215,7 @@ func (l Lambda) Lang() string {
 
 // TopLevelKeys known by this version. Unknown ones are warnings so that newer
 // manifests still work with older CLIs.
-var TopLevelKeys = []string{"project", "environments", "static", "lambdas", "databases", "buckets", "config", "secrets", "containers", "schedules"}
+var TopLevelKeys = []string{"project", "environments", "static", "lambdas", "databases", "buckets", "queues", "kv", "config", "secrets", "containers", "schedules"}
 
 // Load reads and parses a manifest (not validated: see Validate).
 func Load(path string) (*Manifest, error) {
@@ -538,6 +556,14 @@ func (m *Manifest) Validate() []string {
 		if !nameRe.MatchString(s.BucketName()) {
 			add("static.bucket: invalid bucket name %q", s.Bucket)
 		}
+		bad := ValidateHeaders(s.Headers)
+		for _, name := range SortedKeys(bad) {
+			where := "static.headers"
+			if name != "" {
+				where += "." + name
+			}
+			add("%s: %s", m.at(where), bad[name])
+		}
 	}
 
 	names := map[string]bool{}
@@ -572,6 +598,7 @@ func (m *Manifest) Validate() []string {
 			add("%s.file: required (path of the code)", where)
 			continue
 		}
+		errs = append(errs, m.validateInclude(l, where)...)
 		code, err := os.ReadFile(m.Abs(l.File))
 		if err != nil {
 			add("%s.file: %v", where, err)
