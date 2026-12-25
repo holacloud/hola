@@ -633,7 +633,8 @@ func (f *Fake) serveFiles(w http.ResponseWriter, r *http.Request, body []byte) {
 
 // Router as stored (subset used by the fake to validate hosts).
 type routerHosts struct {
-	Type  string `json:"type"`
+	Type  string   `json:"type"`
+	Paths []string `json:"paths"`
 	Hosts []struct {
 		Name string `json:"name"`
 	} `json:"hosts"`
@@ -674,9 +675,17 @@ func (f *Fake) serveProjects(w http.ResponseWriter, r *http.Request, body []byte
 				owned[h.Name] = true
 			}
 		}
+		routes := map[string]bool{}
 		for _, raw := range in.Routers {
 			var rh routerHosts
 			json.Unmarshal(raw, &rh)
+			if len(rh.Paths) > 20 {
+				boxError(w, 400, "InvalidRouterPath", "a router can declare at most 20 paths")
+				return
+			}
+			if len(rh.Paths) == 0 {
+				rh.Paths = []string{"/"}
+			}
 			switch strings.ToLower(rh.Type) {
 			case "", "lambda", "proxy", "static", "container":
 			default:
@@ -687,6 +696,13 @@ func (f *Fake) serveProjects(w http.ResponseWriter, r *http.Request, body []byte
 				if !owned[h.Name] {
 					boxError(w, 400, "UnknownHost", "host '"+h.Name+"' does not belong to this project; add it with the domain validation flow")
 					return
+				}
+				for _, p := range rh.Paths {
+					if routes[h.Name+" "+p] {
+						boxError(w, 400, "DuplicatedRoute", "path '"+p+"' of host '"+h.Name+"' is served by more than one router")
+						return
+					}
+					routes[h.Name+" "+p] = true
 				}
 			}
 		}

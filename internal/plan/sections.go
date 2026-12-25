@@ -280,9 +280,7 @@ func (p *Plan) planContainers(c *platform.Client, m *manifest.Manifest, st *Stat
 			continue // a stopped orphan is what --prune leaves
 		}
 		repo := svc.Repository
-		if p.Prune {
-			p.pruned = append(p.pruned, svc.Name())
-		}
+		p.orphanContainers = append(p.orphanContainers, svc.Name())
 		p.orphan(&Change{Resource: ResContainer, Name: svc.Name(), Detail: repo + ": --prune stops it and removes its container routers (run has no delete; images and config are kept)", apply: func(ctx context.Context) error {
 			return c.StopRunService(ctx, repo)
 		}})

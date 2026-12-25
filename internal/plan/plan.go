@@ -72,6 +72,8 @@ type Plan struct {
 	Hosts         []string          `json:"hosts,omitempty"`
 	Warnings      []string          `json:"warnings"`
 	App           *App              `json:"app,omitempty"`
+	// Routes kept for orphans and routes that stop being served (nil: none).
+	Routes *Routes `json:"routes,omitempty"`
 
 	ids *IDs
 	// blocked lists the secrets declared without a value in Glue: Apply
@@ -82,9 +84,9 @@ type Plan struct {
 	// configChanged is true when the plan changes the project config or
 	// secrets: running containers are redeployed to get them.
 	configChanged bool
-	// pruned are the orphan containers --prune stops: their container
-	// routers are removed too.
-	pruned []string
+	// orphanContainers are the active containers that are not in the
+	// manifest: --prune stops them and removes their container routers.
+	orphanContainers []string
 }
 
 // Options of the plan.
@@ -116,8 +118,20 @@ func (p *Plan) HasChanges() bool {
 	return false
 }
 
-// HasDeletes reports whether the plan deletes something.
+// PrunedRoutes is how many routes --prune stops serving.
+func (p *Plan) PrunedRoutes() int {
+	if !p.Prune || p.Routes == nil {
+		return 0
+	}
+	return len(p.Routes.Removed)
+}
+
+// HasDeletes reports whether the plan deletes something, or stops serving
+// routes because of --prune.
 func (p *Plan) HasDeletes() bool {
+	if p.PrunedRoutes() > 0 {
+		return true
+	}
 	for _, c := range p.Changes {
 		if c.Action == Delete {
 			return true

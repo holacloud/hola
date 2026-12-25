@@ -239,6 +239,26 @@ func withManifestWarnings(p *plan.Plan, t *deploy.Target) {
 
 const maxOrphansListed = 10
 
+// printRoutes lists the routes that are served only for orphans, and the
+// ones that stop being served.
+func (a *App) printRoutes(p *plan.Plan) {
+	if p.Routes == nil {
+		return
+	}
+	if len(p.Routes.Kept) > 0 {
+		a.printf("  routes kept for resources that are not in the manifest (--prune stops serving them):\n")
+		for _, r := range p.Routes.Kept {
+			a.printf("      %s\n", r)
+		}
+	}
+	if len(p.Routes.Removed) > 0 {
+		a.printf("  routes that STOP being served:\n")
+		for _, r := range p.Routes.Removed {
+			a.printf("      %s\n", r)
+		}
+	}
+}
+
 var symbols = map[string]string{plan.Create: "+", plan.Update: "~", plan.Delete: "-", plan.Noop: "=", plan.Orphan: "?", plan.Skip: "!", plan.Missing: "*"}
 
 func (a *App) printChange(ch *plan.Change) {
@@ -285,6 +305,7 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 		}
 		a.printf("  ? %d orphans not in the manifest (%s): --verbose lists them, --prune deletes them\n", p.Summary[plan.Orphan], strings.Join(parts, ", "))
 	}
+	a.printRoutes(p)
 	if hidden > 0 {
 		a.printf("  = %d unchanged (--verbose lists them)\n", hidden)
 	}
@@ -372,7 +393,11 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 				return platform.Errorf("canceled", "", "deploy canceled")
 			}
 		} else if p.HasDeletes() {
-			return platform.Errorf("confirmation_required", "add --yes to delete without a terminal", "the plan deletes %d resources", p.Summary[plan.Delete])
+			msg := fmt.Sprintf("the plan deletes %d resources", p.Summary[plan.Delete])
+			if n := p.PrunedRoutes(); n > 0 {
+				msg += fmt.Sprintf(" and stops serving %d routes", n)
+			}
+			return platform.Errorf("confirmation_required", "add --yes to delete without a terminal", "%s", msg)
 		}
 	}
 	var applied []*plan.Change

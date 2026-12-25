@@ -84,6 +84,9 @@ type Static struct {
 	SPA    bool   `yaml:"spa,omitempty"`
 	Bucket string `yaml:"bucket,omitempty"`
 	Index  string `yaml:"index,omitempty"`
+	// Headers are added to every answer of the site. nil: the router keeps
+	// the ones it has; declared (even empty): exactly these.
+	Headers map[string]string `yaml:"headers,omitempty"`
 }
 
 // Lambda is a JavaScript function served at method + path.

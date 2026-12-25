@@ -155,6 +155,12 @@ func LambdaRoutePaths(m *Manifest) []string {
 	if !rootTaken {
 		return []string{"/"}
 	}
+	return LambdaPrefixes(m)
+}
+
+// LambdaPrefixes returns the literal prefixes of the lambda paths, deduped
+// and sorted.
+func LambdaPrefixes(m *Manifest) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, l := range m.Lambdas {
