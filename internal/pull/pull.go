@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -70,6 +72,8 @@ type Remote struct {
 	Values    manifest.Values   // ids of the project (placeholders)
 
 	Buckets    []string             // buckets other than the static one
+	Queues     []string             // names
+	KV         []string             // KVNode collections
 	Containers []manifest.Container // run services of the project
 	Config     map[string]string    // project config (Glue)
 	Secrets    []string             // names of the project secrets (Glue)
@@ -97,13 +101,9 @@ func Pull(ctx context.Context, c *platform.Client, in Input) (*Result, error) {
 	in.app = st.App
 
 	// lambda code
-	for _, l := range remote.Lambdas {
-		p := filepath.Join(in.Dir, filepath.FromSlash(l.File))
-		if sameRendered(p, remote, l.Name, in) {
-			res.Files = append(res.Files, FileAction{Path: p, Action: "noop"})
-			continue
-		}
-		res.Files = append(res.Files, writeFile(p, []byte(remote.Code[l.Name]), in.Force))
+	written := map[string]string{}
+	for i := range remote.Lambdas {
+		in.pullLambda(&remote.Lambdas[i], remote, written, res)
 	}
 	// static files
 	if remote.Static != nil && remote.BucketID != "" {
@@ -219,6 +219,11 @@ func BuildRemote(ctx context.Context, c *platform.Client, st *plan.State, existi
 			if root, _ := rt.Config["root"].(string); root != "" {
 				res.warn("static router: root %q is not supported by the manifest, ignored", root)
 			}
+			if bad := manifest.ValidateHeaders(rt.HeadersOut); len(bad) > 0 {
+				res.warn("static router: headers not pulled, hola.yaml can not declare %s (deploys keep them while static.headers is not declared)", strings.Join(manifest.SortedKeys(bad), ", "))
+			} else if len(rt.HeadersOut) > 0 {
+				s.Headers = rt.HeadersOut
+			}
 			r.Static = s
 			r.BucketID = bucketID
 			values.Buckets[name] = bucketID
@@ -319,6 +324,8 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 			Lambdas:      r.Lambdas,
 			Databases:    r.Databases,
 			Buckets:      r.Buckets,
+			Queues:       r.Queues,
+			KV:           r.KV,
 			Config:       r.Config,
 			Secrets:      r.Secrets,
 			Containers:   r.Containers,
@@ -430,13 +437,16 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 		} else {
 			var s manifest.Static
 			_ = cur.Decode(&s)
-			if s.BucketName() != r.Static.BucketName() || s.RoutePath() != r.Static.RoutePath() || s.SPA != r.Static.SPA || s.IndexFile() != r.Static.IndexFile() {
+			if s.BucketName() != r.Static.BucketName() || s.RoutePath() != r.Static.RoutePath() || s.SPA != r.Static.SPA || s.IndexFile() != r.Static.IndexFile() || !sameHeaders(s.Headers, r.Static.Headers) {
 				if in.Force {
 					want := *r.Static
 					want.Dir = s.Dir
+					if s.Headers == nil {
+						want.Headers = nil // not declared: the router keeps its own
+					}
 					set(root, "static", want)
 				} else {
-					conflict("static differs from the static router (bucket %s, path %s, spa %v)", r.Static.BucketName(), r.Static.RoutePath(), r.Static.SPA)
+					conflict("static differs from the static router (bucket %s, path %s, spa %v, headers)", r.Static.BucketName(), r.Static.RoutePath(), r.Static.SPA)
 				}
 			}
 		}
@@ -459,7 +469,7 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 				appendTo(seq, l)
 				continue
 			}
-			if !strings.EqualFold(cur.Method, l.Method) || cur.Path != l.Path || cur.Lang() != l.Lang() {
+			if !strings.EqualFold(cur.Method, l.Method) || cur.Path != l.Path || cur.Lang() != l.Lang() || !sameIncludes(cur.Include, l.Include) {
 				if in.Force {
 					want := l
 					want.File = cur.File
@@ -488,6 +498,8 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 		}
 	}
 	appendNames("buckets", r.Buckets)
+	appendNames("queues", r.Queues)
+	appendNames("kv", r.KV)
 	appendNames("secrets", r.Secrets)
 
 	// config: project values, added when missing
@@ -525,9 +537,30 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 				appendTo(seq, ct)
 				continue
 			}
-			if !sameContainer(cur, ct) {
+			// compared rendered: hola.yaml may have ${db.x} where the project
+			// has the id, or a ${config.X} that pull can not guess
+			rendered := func(env map[string]string) map[string]string {
+				out := map[string]string{}
+				for k, v := range env {
+					if s, ok := in.render(v, r); ok {
+						v = s
+					}
+					out[k] = v
+				}
+				return out
+			}
+			curR, ctR := cur, ct
+			curR.Env, ctR.Env = rendered(cur.Env), rendered(ct.Env)
+			if !sameContainer(curR, ctR) {
 				if in.Force {
 					want := ct
+					want.Env = map[string]string{}
+					for k, v := range ct.Env {
+						if text, ok := cur.Env[k]; ok && curR.Env[k] == ctR.Env[k] {
+							v = text // same value: keep what the author wrote
+						}
+						want.Env[k] = v
+					}
 					want.Build, want.Image, want.Tag = cur.Build, cur.Image, cur.Tag
 					replaceAt(seq, idx, want)
 				} else {
@@ -551,6 +584,22 @@ func mergeManifest(mpath string, in Input, r *Remote, res *Result) FileAction {
 		return FileAction{Path: mpath, Action: "conflict", Detail: err.Error()}
 	}
 	return FileAction{Path: mpath, Action: "update"}
+}
+
+// sameHeaders compares static.headers with the ones of the router; not
+// declared (nil) is not a difference.
+func sameHeaders(local, remote map[string]string) bool {
+	if local == nil {
+		return true
+	}
+	canonical := func(h map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range h {
+			out[http.CanonicalHeaderKey(k)] = v
+		}
+		return out
+	}
+	return maps.Equal(canonical(local), canonical(remote))
 }
 
 func sameIndex(a, b manifest.Index) bool {

@@ -2,7 +2,6 @@ package pull
 
 import (
 	"encoding/json"
-	"os"
 	"reflect"
 	"sort"
 	"strings"
@@ -44,6 +43,29 @@ func buildSections(st *plan.State, existing *manifest.Manifest, projectID string
 		r.Buckets = append(r.Buckets, b.Name)
 	}
 	sort.Strings(r.Buckets)
+
+	for _, sec := range []struct {
+		key, what string
+		names     []string
+		err       error
+		valid     func(string) bool
+		out       *[]string
+	}{
+		{"queues", "queue", st.QueueNames(), st.QueuesErr, manifest.ValidQueueName, &r.Queues},
+		{"kv", "kv collection", st.KVNames(), st.KVErr, manifest.ValidKVName, &r.KV},
+	} {
+		if sec.err != nil {
+			res.warn("%s not pulled: %s", sec.key, platform.AsError(sec.err).Message)
+			continue
+		}
+		for _, name := range sec.names {
+			if !sec.valid(name) {
+				res.warn("%s %q: name not valid in a manifest, skipped", sec.what, name)
+				continue
+			}
+			*sec.out = append(*sec.out, name)
+		}
+	}
 
 	if st.RunErr != nil {
 		res.warn("containers not pulled: can not list the run services (%s)", platform.AsError(st.RunErr).Message)
@@ -102,7 +124,7 @@ func buildSections(st *plan.State, existing *manifest.Manifest, projectID string
 			if ct.Env == nil {
 				ct.Env = map[string]string{}
 			}
-			ct.Env[k] = v
+			ct.Env[k] = manifest.Unrender(v, r.Values)
 		}
 		if svc.Suspended {
 			res.warn("container %s is stopped (suspended): hola deploy resumes it", name)
@@ -129,21 +151,4 @@ func sameContainer(a, b manifest.Container) bool {
 		eb = nil
 	}
 	return a.InternalPort() == b.InternalPort() && a.CPUs() == b.CPUs() && ma == mb && a.RoutePath() == b.RoutePath() && reflect.DeepEqual(ea, eb)
-}
-
-// sameRendered tells whether the local file of a lambda, once its
-// placeholders are rendered with the ids and config of the project, is the
-// code on the platform (then the local file is kept as it is).
-func sameRendered(p string, r *Remote, name string, in Input) bool {
-	local, err := os.ReadFile(p)
-	if err != nil {
-		return false
-	}
-	v := r.Values
-	v.Env = in.Env
-	if in.Existing != nil {
-		v.Config = in.Existing.Config
-	}
-	out, pending, err := manifest.Render(string(local), v)
-	return err == nil && len(pending) == 0 && out == r.Raw[name]
 }

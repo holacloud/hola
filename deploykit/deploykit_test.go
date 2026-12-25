@@ -130,6 +130,7 @@ func TestDeployRefusesUnsafeManifests(t *testing.T) {
 	}{
 		{"absolute lambda file", strings.Replace(appManifest, "api/hello.js", filepath.Join(outside, "secret.js"), 1), "path_outside_repository", nil},
 		{"lambda file out of the repo", strings.Replace(appManifest, "api/hello.js", "../../"+filepath.Base(outside)+"/secret.js", 1), "path_outside_repository", nil},
+		{"include out of the repo", strings.Replace(appManifest, "file: api/hello.js", "file: api/hello.js, include: [\"../../"+filepath.Base(outside)+"/secret.js\"]", 1), "path_outside_repository", nil},
 		{"static dir out of the repo", strings.Replace(appManifest, "dir: public/", "dir: ../../", 1), "path_outside_repository", nil},
 		{"symlink in the site", appManifest, "path_outside_repository", func(dir string) {
 			os.Symlink(filepath.Join(outside, "secret.js"), filepath.Join(dir, "app/public/leak.js"))
@@ -195,5 +196,23 @@ func TestDeployWithAWrongToken(t *testing.T) {
 	o.Token = func(context.Context) (string, error) { return "wrong", nil }
 	if _, err := deploykit.Deploy(context.Background(), o); err == nil {
 		t.Fatal("a wrong token must fail")
+	}
+}
+
+// A git deploy reports the routes it keeps for what is not in hola.yaml.
+func TestDeployReportsKeptRoutes(t *testing.T) {
+	p := deploykittest.New(project, "tok-1")
+	defer p.Close()
+	if _, err := deploykit.Deploy(context.Background(), options(p, site(t, appManifest), nil)); err != nil {
+		t.Fatal(err)
+	}
+	i := strings.Index(appManifest, "static:")
+	j := i + strings.Index(appManifest[i:], "\n") + 1
+	res, err := deploykit.Deploy(context.Background(), options(p, site(t, appManifest[:i]+appManifest[j:]), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.KeptRoutes) != 1 || res.KeptRoutes[0].Type != "static" || res.KeptRoutes[0].Path != "/" || len(res.RemovedRoutes) != 0 {
+		t.Fatalf("routes: %+v %+v", res.KeptRoutes, res.RemovedRoutes)
 	}
 }

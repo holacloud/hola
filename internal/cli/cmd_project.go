@@ -32,7 +32,7 @@ environments:
 # static: { dir: public/, path: /, spa: false, bucket: site }
 
 # lambdas:
-#   - { name: hello, method: GET, path: /api/hello, file: api/hello.js }
+#   - { name: hello, method: GET, path: /api/hello, file: api/hello.js }   # include: [lib/util.js]
 
 # databases:
 #   main:
@@ -40,6 +40,8 @@ environments:
 #       items: { indexes: [ { name: by-id, field: id, type: map } ] }
 
 # buckets: [uploads]
+# queues: [jobs]
+# kv: [sessions]
 # config: { GREETING: hola }            # not secret: container env and ${config.GREETING}
 # secrets: [API_TOKEN]                  # names only: hola secrets set API_TOKEN
 # containers:
@@ -194,7 +196,7 @@ func addPlanFlags(fs interface {
 	Bool(string, bool, string) *bool
 }) planFlags {
 	return planFlags{
-		prune:       fs.Bool("prune", false, "delete resources of the project that are not in the manifest"),
+		prune:       fs.Bool("prune", false, "delete resources of the project that are not in the manifest, and stop serving their routes (buckets, queues and kv with data are kept)"),
 		skipRouters: fs.Bool("skip-routers", false, "do not read or change the routers of the project"),
 		verbose:     fs.Bool("verbose", false, "list unchanged resources too"),
 	}
@@ -314,6 +316,12 @@ func (a *App) printPlan(p *plan.Plan, verbose bool) {
 	if s[plan.Missing] > 0 {
 		a.printf("%d secrets without value: hola secrets set <NAME> (deploy refuses until they are set)\n", s[plan.Missing])
 	}
+	if p.Limits != nil && len(p.Limits.Exceeded) > 0 {
+		a.printf("over the plan %s (deploy refuses until it fits):\n", p.Limits.Plan)
+		for _, e := range p.Limits.Exceeded {
+			a.printf("  %s\n", e.Message)
+		}
+	}
 	for _, w := range p.Warnings {
 		if p.App != nil && p.App.Mismatch && w == p.App.Message() {
 			continue // already on top
@@ -400,6 +408,7 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 			return platform.Errorf("confirmation_required", "add --yes to delete without a terminal", "%s", msg)
 		}
 	}
+	planned := len(p.Warnings) // already printed
 	var applied []*plan.Change
 	err = p.Apply(ctx, func(ch *plan.Change, err error) {
 		if err == nil {
@@ -409,6 +418,11 @@ func (a *App) cmdDeploy(ctx context.Context, args []string) error {
 			}
 		}
 	})
+	if !a.json {
+		for _, w := range p.Warnings[planned:] {
+			a.warnf("%s", w)
+		}
+	}
 	if err != nil {
 		if a.json {
 			out := deployOutput(p, applied, false)

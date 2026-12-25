@@ -55,7 +55,7 @@ Safety:
     directory; no tool writes outside it (only hola_pull writes).
   - Credentials come from HOLA_API_KEY/HOLA_API_SECRET or hola login, like
     the CLI, and are never returned.
-  - hola_deploy needs confirm: true; prune deletes the orphans of the plan.
+  - hola_deploy needs confirm: true; prune deletes the orphans of the plan and their routes.
   - There is no tool to log in or to create projects: which project the
     server works on is the choice of a person, who runs hola login (or hola
     projects create) and approves it in the browser. The server uses the new
@@ -278,6 +278,11 @@ func (h *mcpServer) manifestIn(dir string) (string, error) {
 		}
 	}
 	for _, l := range m.Lambdas {
+		for _, inc := range l.Include {
+			if err := h.inside(m.Abs(inc), "lambdas["+l.Name+"].include "+inc); err != nil {
+				return "", err
+			}
+		}
 		if l.File != "" {
 			if err := h.inside(m.Abs(l.File), "lambdas["+l.Name+"].file "+l.File); err != nil {
 				return "", err

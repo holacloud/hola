@@ -36,22 +36,65 @@ func Lambdas(m *manifest.Manifest) []string {
 	var errs []string
 	seen := map[string]bool{}
 	for _, l := range m.Lambdas {
-		if l.Lang() != manifest.DefaultLanguage || seen[l.File] {
+		if l.Lang() != manifest.DefaultLanguage {
 			continue
 		}
-		seen[l.File] = true
-		src, err := os.ReadFile(m.Abs(l.File))
-		if err != nil || len(src) > maxCodeBytes {
+		// an included file alone first: a brace that is not closed there
+		// would be reported at the end of the lambda
+		ok := true
+		for _, inc := range l.Include {
+			valid, checked := seen[inc]
+			if !checked {
+				src, err := os.ReadFile(m.Abs(inc))
+				msg := ""
+				if err == nil {
+					msg = compile(inc, string(src), v)
+				}
+				if msg != "" {
+					errs = append(errs, fmt.Sprintf("lambdas[%s].include: %s does not compile: %s", l.Name, inc, msg))
+				}
+				valid = msg == ""
+				seen[inc] = valid
+			}
+			ok = ok && valid
+		}
+		key := strings.Join(append(append([]string{}, l.Include...), l.File), "\n")
+		if _, checked := seen[key]; checked || !ok {
 			continue
 		}
-		code, _, err := manifest.Render(string(src), v)
+		seen[key] = true
+		src, err := m.Source(l)
 		if err != nil {
 			continue
 		}
-		if _, err := goja.Compile(l.File, code, true); err != nil {
-			msg := strings.TrimPrefix(err.Error(), "SyntaxError: ")
+		name := l.File
+		if len(l.Include) > 0 {
+			name = "<code with includes>"
+		}
+		if msg := compile(name, src, v); msg != "" {
+			if code, _, err := manifest.Render(src, v); err == nil {
+				if at := manifest.LocateError(l, code, msg); at != "" {
+					msg += " (that is " + at + ")"
+				}
+			}
 			errs = append(errs, fmt.Sprintf("lambdas[%s]: the code does not compile: %s", l.Name, msg))
 		}
 	}
 	return errs
+}
+
+// compile returns the syntax error of src, "" when it is fine or can not be
+// checked.
+func compile(name, src string, v manifest.Values) string {
+	if len(src) > maxCodeBytes {
+		return ""
+	}
+	code, _, err := manifest.Render(src, v)
+	if err != nil {
+		return ""
+	}
+	if _, err := goja.Compile(name, code, true); err != nil {
+		return strings.TrimPrefix(err.Error(), "SyntaxError: ")
+	}
+	return ""
 }

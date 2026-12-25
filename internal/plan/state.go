@@ -32,6 +32,10 @@ type State struct {
 	ProjectConfig *platform.ProjectConfig
 	ConfigRead    bool
 	ConfigErr     error // with Everything: Glue config could not be read
+	// Queues and KV are read when the manifest declares them, or with
+	// Everything.
+	Queues, KV       []named
+	QueuesErr, KVErr error // with Everything: they could not be read
 	// App is the app recorded in the project ("" when none, or when the
 	// project could not be read).
 	App string
@@ -112,6 +116,22 @@ func ReadState(ctx context.Context, c *platform.Client, m *manifest.Manifest, o 
 			if st.Files[b.ID], err = c.ListFiles(ctx, b.ID, ""); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	for _, s := range []struct {
+		kind namedKind
+		list *[]named
+		err  *error
+	}{{queueKind(c), &st.Queues, &st.QueuesErr}, {kvKind(c), &st.KV, &st.KVErr}} {
+		if !m.Declared(s.kind.key) && !o.Everything {
+			continue
+		}
+		if *s.list, err = s.kind.read(ctx, m); err != nil {
+			if !o.Everything {
+				return nil, err
+			}
+			*s.err = err
 		}
 	}
 

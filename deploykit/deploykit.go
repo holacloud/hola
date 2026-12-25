@@ -377,6 +377,11 @@ func confine(root string, m *manifest.Manifest) error {
 		if err := check(fmt.Sprintf("lambdas[%d].file", i), l.File); err != nil {
 			return err
 		}
+		for j, inc := range l.Include {
+			if err := check(fmt.Sprintf("lambdas[%d].include[%d]", i, j), inc); err != nil {
+				return err
+			}
+		}
 	}
 	for i, c := range m.Containers {
 		if err := check(fmt.Sprintf("containers[%d].build", i), c.Build); err != nil {
